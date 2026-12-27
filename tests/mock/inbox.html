@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Mock inbox - mtinbox test</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: "Segoe UI", Arial, sans-serif; background: #f0f2f5; color: #0f172a; }
+    #sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 360px; background: #ffffff; border-right: 1px solid #e2e8f0; padding: 18px; box-sizing: border-box; }
+    #sidebar h1 { font-size: 20px; margin: 0 0 14px; }
+    #sidebar .item { padding: 8px 10px; border-radius: 8px; font-size: 13px; color: #475569; margin-bottom: 4px; }
+    #sidebar .item.active { background: #eff6ff; color: #1d4ed8; font-weight: 600; }
+    #thread-list { margin-top: 10px; height: 210px; overflow-y: auto; border-top: 1px solid #e2e8f0; padding-top: 6px; }
+    .thread { display: flex; align-items: center; gap: 8px; height: 47px; padding: 5px 6px; border-radius: 8px; text-decoration: none; color: #0f172a; box-sizing: border-box; cursor: pointer; }
+    .thread:hover { background: #f8fafc; }
+    .thread.is-selected { background: #eff6ff; }
+    .thread .avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex: none; background: #e0e7ff; display: block; }
+    .thread .thread-body { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+    .thread .thread-name { font-size: 13px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .thread .thread-preview { font-size: 11px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .thread .thread-time { font-size: 10px; color: #94a3b8; flex: none; }
+    #chat { position: fixed; left: 360px; right: 0; top: 0; bottom: 0; display: flex; flex-direction: column; }
+    #chat-head { padding: 18px 30px 14px 40px; border-bottom: 1px solid #e2e8f0; background: #ffffff; }
+    #thread-title { margin: 0; font-size: 20px; line-height: 1.2; }
+    #chat-sub { margin-top: 3px; font-size: 12px; color: #64748b; }
+    #log { flex: 1; overflow-y: auto; padding: 24px 40px; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 70%; padding: 9px 13px; border-radius: 16px; font-size: 14px; white-space: pre-wrap; width: fit-content; }
+    .msg.in { background: #ffffff; border: 1px solid #e2e8f0; align-self: flex-start; }
+    .msg.out { background: #2563eb; color: #ffffff; align-self: flex-end; }
+    #composer-wrap { position: fixed; left: 400px; right: 130px; bottom: 24px; display: flex; align-items: flex-end; gap: 10px; }
+    #composer-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+    #attach-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+    #attach-strip:empty { display: none; }
+    .attach-chip { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 6px; border: 1px solid #cbd5e1; border-radius: 12px; background: #ffffff; font-size: 12px; color: #334155; }
+    .attach-chip img { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; background: #e2e8f0; }
+    .attach-chip[data-state="uploading"] { opacity: 0.7; }
+    .attach-progress { width: 14px; height: 14px; border: 2px solid #bfdbfe; border-top-color: #2563eb; border-radius: 50%; animation: spin 0.7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #composer { flex: 1; min-height: 26px; max-height: 120px; overflow-y: auto; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 20px; padding: 11px 16px; font-size: 14px; line-height: 1.45; outline: none; white-space: pre-wrap; word-break: break-word; }
+    #composer:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }
+    #send-btn { position: fixed; right: 30px; bottom: 24px; width: 88px; height: 44px; border-radius: 22px; background: #2563eb; color: #ffffff; display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: 14px; cursor: pointer; user-select: none; }
+    #send-btn[aria-disabled="true"] { background: #bfdbfe; cursor: default; }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <h1>Inbox</h1>
+    <div class="item active">Tất cả tin nhắn</div>
+    <div class="item">Chưa đọc</div>
+    <div class="item">Thông báo</div>
+    <div class="item">Lưu trữ</div>
+    <div id="thread-list" aria-label="Danh sách hội thoại"></div>
+  </aside>
+
+  <section id="chat">
+    <header id="chat-head">
+      <h2 id="thread-title">Nguyễn Văn A</h2>
+      <div id="chat-sub">Đang hoạt động</div>
+    </header>
+    <div id="log">
+      <div class="msg in">Shop ơi còn hàng không ạ?</div>
+    </div>
+  </section>
+
+  <div id="composer-wrap">
+    <div id="composer-col">
+      <div id="attach-strip" role="list" aria-label="Tệp đính kèm"></div>
+      <div id="composer" contenteditable="true" role="textbox" aria-label="Tin nhắn" data-placeholder="Aa"></div>
+    </div>
+  </div>
+  <div id="send-btn" role="button" aria-label="Gửi" aria-disabled="true" tabindex="0">Gửi</div>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var name = params.get('name') || 'Nguyễn Văn A';
+      document.getElementById('thread-title').textContent = name;
+      document.title = 'Inbox - ' + name;
+
+      var composer = document.getElementById('composer');
+      var sendBtn = document.getElementById('send-btn');
+      var log = document.getElementById('log');
+      var composerWrap = document.getElementById('composer-wrap');
+      var attachStrip = document.getElementById('attach-strip');
+      var attachments = []; // { name, state: 'uploading'|'ready', url }
+      var uploadDelayMs = Number(params.get('upload')) > 0 ? Number(params.get('upload')) : 500;
+      var sentLog = [];
+      try { sentLog = JSON.parse(sessionStorage.getItem('__mtinboxSentLog') || '[]'); } catch (e) {}
+      window.__mtinboxSentLog = sentLog;
+      function recordSent(rec) {
+        sentLog.push(rec);
+        try { sessionStorage.setItem('__mtinboxSentLog', JSON.stringify(sentLog)); } catch (e) {}
+      }
+
+      function sync() {
+        var hasText = composer.innerText.replace(/\u200b/g, '').trim().length > 0;
+        var uploading = attachments.some(function (a) { return a.state === 'uploading'; });
+        var ready = attachments.some(function (a) { return a.state === 'ready'; });
+        sendBtn.setAttribute('aria-disabled', ((hasText || ready) && !uploading) ? 'false' : 'true');
+      }
+
+      function renderAttachments() {
+        attachStrip.innerHTML = '';
+        attachments.forEach(function (a, i) {
+          var chip = document.createElement('div');
+          chip.className = 'attach-chip';
+          chip.setAttribute('role', 'listitem');
+          chip.setAttribute('data-state', a.state);
+          chip.setAttribute('data-name', a.name);
+          var img = document.createElement('img');
+          img.alt = '';
+          img.src = a.url;
+          var nm = document.createElement('span');
+          nm.textContent = a.name;
+          chip.appendChild(img);
+          chip.appendChild(nm);
+          if (a.state === 'uploading') {
+            var pr = document.createElement('div');
+            pr.className = 'attach-progress';
+            pr.setAttribute('role', 'progressbar');
+            chip.appendChild(pr);
+          } else {
+            // Remove button like Meta's preview chip (not wired to the panel's actions).
+            var x = document.createElement('span');
+            x.textContent = '×';
+            x.style.cssText = 'margin-left:4px;color:#94a3b8;';
+            chip.appendChild(x);
+          }
+          // Meta nests role=listitem inside role=listitem (list > item > list > item);
+          // mirror that so the extension counts one attachment once.
+          var outerItem = document.createElement('div');
+          outerItem.setAttribute('role', 'listitem');
+          var innerList = document.createElement('div');
+          innerList.setAttribute('role', 'list');
+          innerList.appendChild(chip);
+          outerItem.appendChild(innerList);
+          attachStrip.appendChild(outerItem);
+        });
+        sync();
+      }
+
+      function addFiles(fileList) {
+        var files = [];
+        for (var i = 0; i < (fileList ? fileList.length : 0); i++) files.push(fileList[i]);
+        // Bài test: ?maxattach=N giả lập trang chỉ nhận tối đa N ảnh mỗi lần dán.
+        var cap = Number(params.get('maxattach')) > 0 ? Number(params.get('maxattach')) : 0;
+        if (cap > 0 && files.length > cap) files = files.slice(0, cap);
+        files.forEach(function (f) {
+          var item = { name: f.name || 'image', state: 'uploading', url: URL.createObjectURL(f) };
+          attachments.push(item);
+          renderAttachments();
+          setTimeout(function () { item.state = 'ready'; renderAttachments(); }, uploadDelayMs + Math.round(Math.random() * 120));
+        });
+        return files.length;
+      }
+
+      function filesFromEvent(e) {
+        var dt = e.dataTransfer || e.clipboardData;
+        if (!dt) return [];
+        if (dt.files && dt.files.length) return dt.files;
+        var out = [];
+        if (dt.items) for (var i = 0; i < dt.items.length; i++) { var f = dt.items[i].kind === 'file' ? dt.items[i].getAsFile() : null; if (f) out.push(f); }
+        return out;
+      }
+      composerWrap.addEventListener('paste', function (e) {
+        var files = filesFromEvent(e);
+        if (!files.length) return;
+        e.preventDefault();
+        addFiles(files);
+      });
+      composerWrap.addEventListener('dragover', function (e) {
+        if (filesFromEvent(e).length) e.preventDefault();
+      });
+      composerWrap.addEventListener('drop', function (e) {
+        var files = filesFromEvent(e);
+        if (!files.length) return;
+        e.preventDefault();
+        addFiles(files);
+      });
+
+      function send() {
+        var text = composer.innerText.replace(/\u200b/g, '').trim();
+        var uploading = attachments.some(function (a) { return a.state === 'uploading'; });
+        var ready = attachments.filter(function (a) { return a.state === 'ready'; });
+        if (uploading || (!text && !ready.length)) return;
+        var bubble = document.createElement('div');
+        bubble.className = 'msg out';
+        bubble.textContent = text;
+        if (!text) bubble.classList.add('is-image-only');
+        log.appendChild(bubble);
+        ready.forEach(function (a) {
+          var im = document.createElement('img');
+          im.className = 'msg-attach';
+          im.src = a.url;
+          im.alt = a.name;
+          im.style.cssText = 'display:block;max-width:120px;max-height:90px;border-radius:8px;margin-top:6px;';
+          bubble.appendChild(im);
+        });
+        recordSent({
+          text: text,
+          attachments: ready.map(function (a) { return a.name; }),
+          thread: params.get('thread') || ''
+        });
+        log.scrollTop = log.scrollHeight;
+        composer.innerText = '';
+        attachments = [];
+        renderAttachments();
+        sync();
+      }
+
+      composer.addEventListener('input', sync);
+      sendBtn.addEventListener('click', function (e) { e.preventDefault(); send(); });
+      composer.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+      });
+      sync();
+
+      // Lazy-loading conversation list, mimicking the inbox sidebar (6 rows per batch).
+      // With ?ui=business the rows are plain clickable <div>s without thread links,
+      // like Meta Business Suite inbox (no <a href> per conversation).
+      var businessUi = params.get('ui') === 'business';
+      var threadNames = [
+        'Nguyễn Văn A', 'Trần Thị B', 'Lê Văn C', 'Phạm Văn D', 'Hoàng Thị E', 'Vũ Văn F',
+        'Đặng Thị G', 'Bùi Văn H', 'Ngô Thị I', 'Dương Văn K', 'Lý Thị L', 'Mai Văn M'
+      ];
+      var threadList = document.getElementById('thread-list');
+      var loadedCount = 0;
+      function selectBusinessThread(tname, n) {
+        document.getElementById('thread-title').textContent = tname;
+        document.title = 'Inbox - ' + tname;
+        log.innerHTML = '<div class="msg in">Shop ơi còn hàng không ạ?</div>';
+        var rows = threadList.querySelectorAll('.thread');
+        for (var r = 0; r < rows.length; r++) rows[r].classList.remove('is-selected');
+        var hit = threadList.querySelector('[data-thread="' + n + '"]');
+        if (hit) hit.classList.add('is-selected');
+        try { history.replaceState(null, '', '/inbox?ui=business&name=' + encodeURIComponent(tname) + '&thread=' + n); } catch (e) {}
+      }
+      function loadMoreThreads() {
+        if (loadedCount >= threadNames.length) return;
+        var end = Math.min(loadedCount + 6, threadNames.length);
+        for (var i = loadedCount; i < end; i++) {
+          var tname = threadNames[i];
+          var row;
+          if (businessUi) {
+            row = document.createElement('div');
+            row.setAttribute('role', 'listitem');
+            row.tabIndex = -1;
+            row.addEventListener('click', (function (name, n) {
+              return function () { selectBusinessThread(name, n); };
+            })(tname, i + 1));
+          } else {
+            row = document.createElement('a');
+            row.href = '/inbox?name=' + encodeURIComponent(tname) + '&thread=' + (i + 1);
+          }
+          row.className = 'thread';
+          if (businessUi) row.dataset.maibaContactId = 'mockcid' + (i + 1);
+          row.dataset.thread = String(i + 1);
+          var av = document.createElement('img');
+          av.className = 'avatar';
+          av.alt = '';
+          av.src = '/avatar?n=' + (i + 1);
+          var body = document.createElement('span');
+          body.className = 'thread-body';
+          var nm = document.createElement('span');
+          nm.className = 'thread-name';
+          nm.textContent = tname;
+          var pv = document.createElement('span');
+          pv.className = 'thread-preview';
+          pv.textContent = 'Shop ơi còn hàng không ạ?';
+          body.appendChild(nm);
+          body.appendChild(pv);
+          var tm = document.createElement('span');
+          tm.className = 'thread-time';
+          tm.textContent = (threadNames.length - i) + 'h';
+          row.appendChild(av);
+          row.appendChild(body);
+          row.appendChild(tm);
+          if (businessUi) {
+            // Real Business Suite rows carry hash action buttons ("Tiếp nhận", star…)
+            // on the right; they must never be mistaken for thread links.
+            for (var ai = 0; ai < 2; ai++) {
+              var act = document.createElement('a');
+              act.href = '#';
+              act.setAttribute('role', 'link');
+              act.setAttribute('aria-label', ai === 0 ? 'Tiếp nhận' : 'Gắn dấu sao');
+              act.style.cssText = 'display:inline-block;flex:none;width:32px;height:32px;';
+              row.appendChild(act);
+            }
+          }
+          threadList.appendChild(row);
+        }
+        loadedCount = end;
+      }
+      loadMoreThreads();
+      threadList.addEventListener('scroll', function () {
+        if (threadList.scrollTop + threadList.clientHeight >= threadList.scrollHeight - 30) loadMoreThreads();
+      });
+    })();
+  </script>
+
+  <!-- Minimal chrome.* stub so the real content scripts can run on this mock page -->
+  <script>
+    (function () {
+      var KEY = 'mtinbox_test_chrome_storage';
+      var messageListeners = [];
+      function read() {
+        try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) { return {}; }
+      }
+      function write(data) { localStorage.setItem(KEY, JSON.stringify(data)); }
+      window.__mtinboxTestToggle = function () {
+        var msg = { type: 'MTINBOX_TOGGLE' };
+        messageListeners.slice().forEach(function (fn) { fn(msg, {}, function () {}); });
+      };
+      window.chrome = {
+        runtime: {
+          id: 'mtinbox-test-extension',
+          getURL: function (p) { return '/mtinbox/' + p; },
+          onMessage: {
+            addListener: function (fn) { messageListeners.push(fn); }
+          }
+        },
+        storage: {
+          local: {
+            get: function (key, cb) {
+              var data = read();
+              var res = {};
+              if (typeof key === 'string') { if (key in data) res[key] = data[key]; }
+              else if (Array.isArray(key)) { key.forEach(function (k) { if (k in data) res[k] = data[k]; }); }
+              else { Object.assign(res, data); }
+              if (cb) setTimeout(function () { cb(res); }, 0);
+              return Promise.resolve(res);
+            },
+            set: function (obj, cb) {
+              var data = read();
+              Object.assign(data, obj);
+              write(data);
+              if (cb) setTimeout(function () { cb(); }, 0);
+              return Promise.resolve();
+            }
+          }
+        }
+      };
+    })();
+  </script>
+  <script src="/mtinbox/src/core.js"></script>
+  <script src="/mtinbox/src/content.js"></script>
+</body>
+</html>

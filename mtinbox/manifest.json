@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "mtinbox",
+  "version": "0.5.2",
+  "description": "Trợ lý soạn tin nhanh trong hộp thư Messenger của fanpage: quét hội thoại, xuất/nhập danh sách, điền sẵn nội dung kèm hình ảnh, người dùng bấm gửi từng khách.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "mtinbox — bấm để mở/ẩn hộp thoại",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "permissions": ["storage", "unlimitedStorage", "scripting"],
+  "host_permissions": [
+    "https://business.facebook.com/*",
+    "https://www.facebook.com/*",
+    "https://web.facebook.com/*",
+    "https://facebook.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://business.facebook.com/*",
+        "https://www.facebook.com/*",
+        "https://web.facebook.com/*",
+        "https://facebook.com/*"
+      ],
+      "js": ["src/core.js", "src/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/panel.css"],
+      "matches": [
+        "https://business.facebook.com/*",
+        "https://www.facebook.com/*",
+        "https://web.facebook.com/*",
+        "https://facebook.com/*"
+      ]
+    }
+  ]
+}

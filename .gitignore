@@ -1,0 +1,13 @@
+# Tài liệu tham khảo / bản tải của bên thứ ba (không thuộc mã nguồn mtinbox)
+/fbinbox.zip
+*.docx
+
+# Phụ thuộc & môi trường (dự án không cần cài gói nào)
+node_modules/
+.env
+.env.*
+
+# Hệ điều hành / trình soạn thảo / log
+.DS_Store
+Thumbs.db
+*.log

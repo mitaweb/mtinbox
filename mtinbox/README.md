@@ -1,0 +1,83 @@
+# mtinbox
+
+Tiện ích Chrome (Manifest V3) hỗ trợ soạn tin nhanh trong hộp thư Messenger / Meta Business Suite. **Không gọi API nội bộ Facebook, không đọc cookie, không sửa header, không tự gửi hàng loạt.**
+
+## Cách hoạt động
+
+- Chạy trực tiếp trên trang inbox (`business.facebook.com`, `facebook.com`, `web.facebook.com`).
+- Hộp thoại **chỉ hiện khi bạn bấm biểu tượng mtinbox trên thanh công cụ trình duyệt**; bấm lần nữa để ẩn. Tab inbox mở từ trước khi cài/reload extension vẫn dùng được — extension tự chèn vào tab khi bạn bấm biểu tượng.
+- Bạn dán danh sách khách (mỗi dòng: `Tên | Link hội thoại | Ghi chú`), hoặc bấm **Quét hội thoại** để lấy khách đang có trong inbox, hoặc **Nhập file (.json)** đã xuất từ mtinbox.
+- Chọn mẫu tin, dùng `{full_name}` để chèn tên khách. Có thể **chèn tối đa 5 ảnh** (PNG/JPG/WEBP/GIF, ≤ 5 MB/ảnh) để gửi kèm tin nhắn.
+- Bấm **Điền & gửi**: extension điền nội dung (và đính kèm ảnh nếu có) vào ô chat của Facebook rồi bấm nút Gửi của trang **đúng một lần cho khách đang mở**. Với tin có ảnh, extension chỉ bấm Gửi khi **đủ số ảnh, không còn ảnh nào đang tải và nút Gửi của trang đang bật**; kiểm tra lại ngay sát lúc bấm. Thiếu ảnh hoặc ảnh chưa tải xong (quá ~9 giây) → **không gửi**, chỉ điền chữ (nếu có) và báo rõ.
+- Bấm **Chỉ điền vào ô chat** nếu bạn muốn tự kiểm tra rồi tự bấm Gửi/Enter.
+- Sau khi tin thật sự đi (ô chat trống, và với tin có ảnh là dãy ảnh đính kèm cũng biến mất), extension đánh dấu khách là “Đã gửi” và có thể tự mở hội thoại khách tiếp theo (nếu bạn bật tuỳ chọn). Với tin có ảnh, extension chỉ bấm Gửi **một lần**, không bấm Enter thay thế và không bấm lần hai để tránh gửi trùng.
+
+> Mọi hành động gửi đều do bạn bấm cho từng khách. Extension không chạy nền gửi tự động.
+
+## Cài đặt (Chrome / Edge)
+
+1. Mở `chrome://extensions` (hoặc `edge://extensions`).
+2. Bật **Developer mode**.
+3. Chọn **Load unpacked**.
+4. Chọn thư mục `mtinbox/` trong project này.
+
+## Sử dụng nhanh
+
+1. Mở hộp thư fanpage (Meta Business Suite / Messenger).
+2. Chọn thư mục **Tất cả tin nhắn** (All messages) để cột hội thoại bên trái hiện đầy đủ nhất.
+3. Bấm biểu tượng **mtinbox** trên thanh công cụ trình duyệt để mở/ẩn panel (nhớ ghim biểu tượng ra thanh công cụ nếu chưa thấy). Panel chỉ mở khi bấm biểu tượng, không tự bật và không còn nút nổi trên trang.
+4. Tab **Khách** → bấm **Quét hội thoại**: extension tự cuộn cột hội thoại bên trái, lấy tên + ảnh đại diện + link (nếu có) của tất cả hội thoại đã tải, bỏ qua khách đã có trong danh sách. Có thể bấm **Dừng quét** giữa chừng. Hoặc dán danh sách thủ công / bấm “Lấy khách đang mở”.
+5. Tab **Soạn tin**: nhập mẫu tin, kiểm tra phần xem trước. Muốn gửi kèm ảnh: ở mục **Chèn hình ảnh** bấm **+ Chèn ảnh** để chọn từ máy hoặc dán ảnh (**Ctrl+V**) ngay trong panel; ảnh hiện thành ô thu nhỏ, bấm **×** để bỏ từng ảnh hoặc **Bỏ hết ảnh**. Ảnh được giữ lại cho tới khi bạn bỏ, kể cả khi tự động mở khách kế tiếp.
+6. Mở đúng hội thoại khách rồi bấm **Điền & gửi** (có ảnh thì extension chờ ảnh tải xong, đủ số ảnh mới gửi) hoặc **Chỉ điền vào ô chat** nếu muốn tự kiểm tra. Gửi xong, nếu bật “Tự mở hội thoại của khách kế tiếp”, extension tự mở khách tiếp theo trong hàng đợi để anh bấm tiếp.
+7. Tab **Khách** (hoặc **Kết quả**) → **Xuất file (.json)** để sao lưu danh sách khách + mẫu tin + ảnh đính kèm; **Nhập file (.json)** để đưa file đó trở lại (kể cả sau khi gỡ/cài lại extension hoặc trên máy khác). Cần bảng tính thì dùng **Xuất CSV** ở tab Kết quả (CSV chỉ có tên/link/trạng thái/ghi chú, không nhập lại được).
+8. Tab **Kết quả**: xem tiến độ, sao chép danh sách đã gửi, xuất CSV hoặc xuất file .json.
+
+## Quét toàn bộ khách hàng đang có trong inbox
+
+- Nút **Quét hội thoại** tự động cuộn danh sách bên trái cho tới khi không tải thêm hội thoại mới, nên gom được các hội thoại Facebook chỉ tải dần (lazy-load) thay vì chỉ những dòng đang thấy trên màn hình.
+- Hoạt động với cả hai kiểu giao diện: Messenger web (mỗi hội thoại là một link) và **Meta Business Suite** (mỗi hội thoại là một dòng bấm được, không có link riêng). Với dòng không có link, extension lưu vị trí dòng và khi bấm mở khách sẽ tự cuộn tới rồi bấm đúng dòng đó.
+- **Ảnh đại diện**: extension lấy ảnh đang hiển thị của từng dòng hội thoại lúc quét và hiện trong danh sách khách / kết quả. Nếu Facebook không trả ảnh, ảnh hết hạn hoặc dòng chưa tải ảnh, panel hiện chữ cái đầu của tên thay thế.
+- Khách nằm ở thư mục khác (**Lưu trữ**, **Spam**, **Tin nhắn chờ**…): mở thư mục đó rồi bấm **Quét hội thoại** thêm lần nữa; khách trùng sẽ tự bỏ qua.
+- Chỉ quét được những hội thoại **đã tồn tại trong inbox**. Khách chưa từng nhắn tin cho page sẽ không xuất hiện trong inbox — muốn nhắn trước cho họ cần dùng API chính thức của Meta hoặc để họ nhắn tin trước.
+- Việc quét **không gửi tin**. Mỗi khách vẫn do anh bấm **Điền & gửi** một lần; Facebook có thể chặn gửi nếu hội thoại đã quá cửa sổ 24h hoặc không đủ điều kiện nhắn tin.
+- Nếu Facebook đổi giao diện quá nhiều khiến không nhận diện được dòng hội thoại, extension sẽ báo; khi đó dùng cách thủ công (dán danh sách hoặc “Lấy khách đang mở”). Với khách không có link, nếu danh sách bị ảo hoá và có nhiều khách trùng tên, việc mở đúng dòng có thể sai người — nên kiểm tra tên trên đầu hội thoại trước khi gửi.
+
+## Quét hội thoại (Meta Business Suite)
+
+- Extension cuộn hết danh sách một lượt để nạp đủ các nhóm hội thoại ẩn (lazy-load), sau đó **quét lại một lượt kiểm tra** để thay các tên tạm như “Người dùng Facebook” / “Messenger User” mà Facebook hiển thị trong lúc dòng vừa được tải lại bằng tên thật. Đã kiểm chứng trên inbox thật với 221 hội thoại trong thư mục “Tất cả tin nhắn”: lần quét đầu ~90 giây (218 ảnh đại diện + 3 hội thoại không có ảnh dùng chữ cái đầu), quét lại ~1 phút và không thêm khách trùng. Máy/mạng chậm hơn có thể lâu hơn (tối đa 9 phút/lần, có nút **Dừng quét**).
+- Mỗi hội thoại được nhận theo mã liên hệ (`data-maiba-contact-id`) mà trang hiển thị trên dòng, nên quét lại không bị nhân đôi và tên thật sẽ thay cho tên tạm. Các nút hành động trên dòng (Tiếp nhận, gắn dấu sao, link `#`) không bị nhầm thành link hội thoại.
+- Khi quét xong, danh sách tự cuộn về vị trí cũ. Thấy dòng nào còn tên chưa đúng, anh có thể sửa tên ngay trong tab Khách.
+- Vài hội thoại thật sự không có tên (Facebook hiển thị “Người dùng Facebook” / “Messenger User”) vẫn được giữ trong danh sách với tên đó và ảnh chữ cái đầu; trước khi gửi anh kiểm tra tên hội thoại đang mở giúp em.
+
+## Xuất / nhập file (.json)
+
+- **Xuất file (.json)** tải về `mtinbox-du-lieu-YYYY-MM-DD.json`, gồm: danh sách khách (tên, link, ghi chú, ảnh đại diện, vị trí dòng đã quét `locator` + mã liên hệ, trạng thái, giờ gửi), mẫu tin và ảnh đính kèm.
+- **Nhập file (.json)** (tab Khách): khách mới được thêm vào; khách đã có được ghép theo mã liên hệ / link / vị trí dòng / tên nên **không bị nhân đôi**. Thông tin còn thiếu (ảnh, vị trí dòng, ghi chú) được bổ sung; trạng thái chỉ đi tới (khách đang “Chờ gửi” có thể nhận “Đã gửi”/“Bỏ qua” từ file, còn khách đang “Đã gửi” **không bị hạ về** “Chờ gửi” khi nhập lại file cũ). Mẫu tin và ảnh đính kèm trong file chỉ được khôi phục khi trong panel đang trống.
+- File sai định dạng / không phải của mtinbox bị từ chối và danh sách hiện tại giữ nguyên.
+- Dung lượng: tối đa 5 ảnh × 5 MB mỗi ảnh; file backup giới hạn 60 MB.
+
+## Hình ảnh đính kèm
+
+- Vào tab **Soạn tin** → mục **Chèn hình ảnh** → **+ Chèn ảnh** (chọn một hoặc nhiều ảnh PNG/JPG/WEBP/GIF, tối đa 5 ảnh, mỗi ảnh ≤ 5 MB) hoặc dán ảnh bằng **Ctrl+V** khi đang ở panel.
+- Ảnh được đính kèm vào ô chat của Facebook giống như khi bạn dán ảnh vào ô chat (một sự kiện dán/drop ảnh bình thường trên trang). Extension chờ đến khi **đủ số ảnh** và không còn ảnh nào đang tải rồi mới điền chữ. Trên Meta Business Suite thật, lúc ảnh đang tải thì chip ảnh có progressbar “Đang tải” và nút Gửi của trang bị khoá (`aria-disabled="true"`); tải xong thì progressbar mất và nút Gửi bật lại — extension dựa vào đúng các dấu hiệu đó, kiểm tra 2 lần liên tiếp, tối đa ~9 giây.
+- Trước khi bấm Gửi, extension **kiểm tra lại lần nữa**: đúng số ảnh đã chọn, không ảnh nào đang tải, nút Gửi của trang đang bật. Chỉ khi tất cả đều đạt mới bấm nút Gửi **đúng một lần** (không bấm Enter thay thế, không bấm lần hai để tránh gửi trùng).
+- Nếu thiếu ảnh (ví dụ trang chỉ nhận 1/2 ảnh), ảnh chưa tải xong sau ~9 giây, hoặc ảnh vừa thay đổi ngay trước lúc gửi: extension **không gửi**, điền chữ (nếu có) và báo rõ (“Chỉ thấy 1/2 ảnh…” / “Ảnh có thể chưa tải xong…” / “Ảnh vừa thay đổi…”). Nếu đã bấm Gửi mà chưa xác nhận được tin đã đi, extension không bấm lại mà báo bạn xem lại trong Facebook và tiếp tục theo dõi để tự đánh dấu khi tin đi.
+- Muốn tự tay gửi: bấm **Chỉ điền vào ô chat**, kiểm tra ảnh + chữ rồi bấm Enter/Gửi. Gửi xong extension vẫn tự đánh dấu “Đã gửi” (ô chat trống, hoặc với tin chỉ có ảnh là khi dãy ảnh đính kèm biến mất).
+- Nếu để trống nội dung chữ, extension gửi chỉ với ảnh đính kèm (cùng các điều kiện an toàn như trên).
+- Ảnh được lưu cục bộ (chrome.storage.local, đã xin quyền `unlimitedStorage`) và nằm trong file `.json` xuất ra.
+- Giới hạn của Facebook có thể thay đổi (ví dụ dung lượng/định dạng ảnh, số ảnh mỗi tin); nếu trang báo lỗi khi gửi ảnh, anh gửi thủ công hoặc bỏ bớt ảnh.
+
+## Mẫu danh sách
+
+```text
+Nguyễn Văn A | https://business.facebook.com/latest/inbox/messenger/... | khách quen
+Trần Thị B | https://www.facebook.com/messages/t/...
+Lê Văn C
+```
+
+## Ghi chú
+
+- `{full_name}` lấy từ ô “Tên khách đang mở” (extension tự nhận diện tên hội thoại; bạn có thể sửa tay).
+- Nếu không nhận diện được ô chat/nút gửi (Facebook đổi giao diện), extension sẽ báo và đã sao chép sẵn nội dung để bạn dán thủ công.
+- Dữ liệu (danh sách khách, mẫu tin, trạng thái, ảnh đính kèm) lưu cục bộ trong `chrome.storage.local` của trình duyệt (`mtinbox_state_v1`, ảnh ở `mtinbox_attachments_v1`). Muốn chuyển sang máy khác hoặc sao lưu dài hạn, dùng **Xuất file (.json)**.
+- Tuân thủ chính sách nhắn tin của nền tảng; chỉ nhắn khách đã cho phép/đủ điều kiện theo quy định của Meta.
