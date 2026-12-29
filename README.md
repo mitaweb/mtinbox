@@ -1,8 +1,8 @@
 # mtinbox
 
-Tiện ích Chrome (Manifest V3) hỗ trợ soạn tin nhanh trong hộp thư Messenger / Meta Business Suite: quét toàn bộ hội thoại trong inbox, xuất/nhập danh sách khách dạng `.json` (kèm ảnh đính kèm, ảnh đại diện, mẫu tin), điền sẵn tin nhắn + ảnh vào ô chat và bấm Gửi **một lần cho đúng khách đang mở** khi bạn bấm “Điền & gửi”.
+Tiện ích Chrome (Manifest V3) hỗ trợ soạn tin nhanh trong hộp thư Messenger / Meta Business Suite: quét toàn bộ hội thoại trong inbox, xuất/nhập danh sách khách dạng `.json` (kèm ảnh đính kèm, ảnh đại diện, mẫu tin), điền sẵn tin nhắn + ảnh vào ô chat và bấm Gửi **một lần cho đúng khách đang mở** khi bạn bấm “Điền & gửi” — hoặc bấm **“Tự động gửi N khách”** một lần để extension tự mở từng khách chờ gửi, đính ảnh, điền tin, bấm Gửi đúng một lần/khách, chờ xác nhận, nghỉ giữa các tin rồi sang khách kế tiếp.
 
-**Nguyên tắc an toàn:** không gọi API nội bộ của Facebook/Meta, không đọc cookie, không sửa header, không tự động gửi hàng loạt, không chạy nền. Mọi tin gửi đều do bạn bấm cho từng khách; hộp thoại chỉ mở/ẩn khi bấm biểu tượng mtinbox trên thanh công cụ.
+**Nguyên tắc an toàn:** không gọi API nội bộ của Facebook/Meta, không đọc cookie, không sửa header, không chạy nền. Mọi tin đều đi qua nút Gửi của chính trang; lượt gửi tự động chỉ bắt đầu khi bạn bấm và xác nhận, có giới hạn số khách mỗi lượt, có thời gian nghỉ, có nút **Dừng tự động**, và **tự dừng ngay** khi không xác nhận được đúng tên khách / ô chat trống / ảnh đủ và tải xong / tin đã gửi (không bao giờ bấm Gửi lần hai). Hộp thoại chỉ mở/ẩn khi bấm biểu tượng mtinbox trên thanh công cụ.
 
 ## Cấu trúc
 
@@ -10,14 +10,14 @@ Tiện ích Chrome (Manifest V3) hỗ trợ soạn tin nhanh trong hộp thư Me
 mtinbox/                 Tiện ích Chrome (MV3) — thư mục để Load unpacked
   manifest.json
   src/core.js            Hàm thuần: xử lý danh sách, mẫu tin, backup JSON
-  src/content.js         Panel, quét hội thoại, đính ảnh, điền & gửi
+  src/content.js         Panel, quét hội thoại, đính ảnh, điền & gửi, tự động gửi lần lượt
   src/background.js      Service worker: toggle panel, chèn content script khi cần
   src/panel.css          Giao diện panel (shadow DOM)
   README.md              Hướng dẫn sử dụng chi tiết (tiếng Việt)
 tests/
   core.test.cjs          Unit test (16 test)
-  run-test.mjs           E2E trên trang mock qua Chrome/Edge headless + CDP (32 check)
-  run-scan-test.mjs      Test extension thật (Load unpacked) trên mock Business Suite (7 check)
+  run-test.mjs           E2E trên trang mock qua Chrome/Edge headless + CDP (40 check)
+  run-scan-test.mjs      Test extension thật (Load unpacked) trên mock Business Suite (8 check)
   mock/                  Trang inbox & danh sách hội thoại giả lập
 ```
 
@@ -27,7 +27,7 @@ tests/
 2. Chọn **Load unpacked** → chọn thư mục `mtinbox/`.
 3. Mở hộp thư fanpage trên `business.facebook.com` hoặc `facebook.com`, bấm biểu tượng **mtinbox** trên thanh công cụ để mở panel.
 
-Chi tiết cách dùng (quét hội thoại, xuất/nhập `.json`, ảnh đính kèm, các chốt an toàn khi gửi) xem tại [`mtinbox/README.md`](mtinbox/README.md).
+Chi tiết cách dùng (quét hội thoại, xuất/nhập `.json`, ảnh đính kèm, tự động gửi lần lượt, các chốt an toàn khi gửi) xem tại [`mtinbox/README.md`](mtinbox/README.md).
 
 ## Chạy test
 
@@ -43,4 +43,5 @@ Các test dùng trang giả lập cục bộ, không đăng nhập và không g�
 
 ## Phiên bản
 
+- `0.6.0` — **Tự động gửi lần lượt** trong tab Soạn tin: một lần bấm + xác nhận để tự mở từng khách “Chờ gửi” (theo dòng đã quét hoặc link hội thoại), kiểm tra đúng tên hội thoại + ô chat trống, đính ảnh và chờ ảnh tải xong, điền tin theo `{full_name}`, bấm Gửi đúng một lần/khách, chờ xác nhận, đánh dấu “Đã gửi”, nghỉ giữa các tin (mặc định 6 giây, tối thiểu 3) rồi sang khách kế. Có “Tối đa mỗi lượt” (mặc định 30, 0 = tất cả), nút **Dừng tự động**, khoá thao tác giữa chừng, và tự dừng kèm cảnh báo khi có bất thường (không thấy dòng, sai tên hội thoại, ô chat có sẵn nội dung, thiếu/ảnh chưa xong, không xác nhận được đã gửi — không bấm Gửi lần hai, không Enter).
 - `0.5.2` — “Điền & gửi” cho cả tin có ảnh: chờ đủ số ảnh + ảnh tải xong (progressbar “Đang tải” mất, nút Gửi của trang bật) + kiểm tra lại ngay trước khi bấm; chỉ bấm Gửi đúng một lần, không gửi trùng; thiếu ảnh/ảnh chưa xong thì không gửi.

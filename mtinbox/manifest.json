@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "mtinbox",
-  "version": "0.5.2",
-  "description": "Trợ lý soạn tin nhanh trong hộp thư Messenger của fanpage: quét hội thoại, xuất/nhập danh sách, điền sẵn nội dung kèm hình ảnh, người dùng bấm gửi từng khách.",
+  "version": "0.6.0",
+  "description": "Trợ lý soạn tin nhanh trong hộp thư Messenger của fanpage: quét hội thoại, xuất/nhập danh sách, điền sẵn nội dung kèm hình ảnh, gửi từng khách hoặc tự động gửi lần lượt có kiểm soát.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

@@ -689,6 +689,253 @@ try {
   assert.match(slow.toast, /Ảnh đang tải chậm — em không tự gửi/);
   ok('Ảnh tải quá lâu (quá ~9 giây): điền chữ, báo “Ảnh có thể chưa tải xong”, KHÔNG tự bấm Gửi');
 
+  // ---- 11. Tự động gửi lần lượt (batch) trên giao diện Business Suite ----
+  // Dòng hội thoại không có link (chỉ có locator): một lần bấm "Tự động gửi"
+  // phải tự mở từng khách, đính 2 ảnh, chờ ảnh tải xong, điền chữ theo tên
+  // từng khách, bấm Gửi đúng 1 lần/khách, xác nhận, đánh dấu đã gửi, nghỉ rồi
+  // tự sang khách kế tiếp.
+  await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: `${base}/inbox?ui=business&name=${encodeURIComponent('Nguyễn Văn A')}&thread=1&upload=500` });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for batch test');
+  await ev(`window.__mtinboxTestToggle()`);
+  await waitFor(READY, 6000, 'panel ready for batch test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for batch test');
+  await click('button[data-tab="customers"]');
+  await clickAction('scan-threads');
+  await waitFor(`(() => { const sr = ${SR}; const btn = sr.querySelector('#mt-scan-btn'); const st = sr.querySelector('#mt-scan-status'); return btn && !btn.disabled && st && st.textContent.indexOf('Đã quét xong: thấy 12 hội thoại') === 0; })()`, 30000, 'batch test scan 12 threads');
+  await sleep(300);
+
+  await click('button[data-tab="compose"]');
+  await setValue('#mt-template', 'Chào {full_name}, tự động nhé!');
+  assert.equal(await pickFiles('#mt-image-input', [{ name: 'uu-dai.png', type: 'image/png', color: '#dc2626' }, { name: 'bang-gia.png', type: 'image/png', color: '#2563eb' }]), 2);
+  await waitFor(`(() => { const sr = ${SR}; return sr.querySelectorAll('.mt-attach-item').length === 2; })()`, 5000, 'two images for batch test');
+  await setValue('#mt-batch-delay', '3');
+  await setValue('#mt-batch-max', '3');
+  await sleep(300);
+  const batchUi0 = await ev(`(() => { const sr = ${SR}; return { start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', stop: !!sr.querySelector('[data-action="batch-stop"]'), status: (sr.querySelector('#mt-batch-status') || {}).textContent || '', delay: sr.querySelector('#mt-batch-delay').value, max: sr.querySelector('#mt-batch-max').value }; })()`);
+  assert.equal(batchUi0.start, 'Tự động gửi 3 khách');
+  assert.equal(batchUi0.stop, false);
+  assert.equal(batchUi0.delay, '3');
+  assert.equal(batchUi0.max, '3');
+  assert.match(batchUi0.status, /Còn 12 khách chờ gửi/);
+  assert.match(batchUi0.status, /Lượt này gửi tối đa 3 khách/);
+  ok('Tab Soạn tin có mục “Tự động gửi lần lượt”: đặt được thời gian nghỉ & số khách tối đa mỗi lượt, nút hiện đúng “Tự động gửi 3 khách”');
+
+  await ev(`window.confirm = () => true;`);
+  const tBatch = Date.now();
+  await clickAction('batch-start');
+  await waitFor(`(() => { const sr = ${SR}; const stop = sr.querySelector('[data-action="batch-stop"]'); return !!stop && sr.querySelector('#mt-event').textContent.includes('đang mở hội thoại của Nguyễn Văn A'); })()`, 5000, 'batch started with stop button');
+  const batchLocked = await ev(`(() => { const sr = ${SR}; return { templateDisabled: sr.querySelector('#mt-template').disabled, delayDisabled: sr.querySelector('#mt-batch-delay').disabled, fillDisabled: sr.querySelector('[data-action="fill-send"]').disabled, stopDisabled: sr.querySelector('[data-action="batch-stop"]').disabled }; })()`);
+  assert.deepEqual(batchLocked, { templateDisabled: true, delayDisabled: true, fillDisabled: true, stopDisabled: false });
+  await waitFor(`(() => { const sr = ${SR}; return window.__mtinboxSentLog.length === 3 && !sr.querySelector('[data-action="batch-stop"]'); })()`, 45000, 'batch auto-sent 3 customers with images');
+  const elapsedBatch = Date.now() - tBatch;
+  const batchLog = await ev(`window.__mtinboxSentLog.map(x => ({ text: x.text, att: x.attachments, thread: x.thread }))`);
+  assert.deepEqual(batchLog, [
+    { text: 'Chào Nguyễn Văn A, tự động nhé!', att: ['uu-dai.png', 'bang-gia.png'], thread: '1' },
+    { text: 'Chào Trần Thị B, tự động nhé!', att: ['uu-dai.png', 'bang-gia.png'], thread: '2' },
+    { text: 'Chào Lê Văn C, tự động nhé!', att: ['uu-dai.png', 'bang-gia.png'], thread: '3' }
+  ]);
+  assert.ok(elapsedBatch >= 8000, 'batch must wait for each upload and the 3s pauses (took ' + elapsedBatch + 'ms)');
+  await waitFor(`(() => { const sr = ${SR}; return /Đã gửi tự động xong 3 khách/.test(sr.querySelector('#mt-event').textContent); })()`, 5000, 'batch done message');
+  const batchState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.map(c => c.status), stop: !!sr.querySelector('[data-action="batch-stop"]'), start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', templateDisabled: sr.querySelector('#mt-template').disabled, live: sr.querySelector('#mt-live-name').value, title: document.getElementById('thread-title').textContent, composer: document.getElementById('composer').innerText.trim(), sentClicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, session: sessionStorage.getItem('mtinbox_batch_v1') }; })()`);
+  assert.equal(batchState.statuses.slice(0, 4).join(','), 'sent,sent,sent,pending');
+  assert.equal(batchState.statuses.filter((x) => x === 'sent').length, 3);
+  assert.equal(batchState.stop, false);
+  assert.equal(batchState.start, 'Tự động gửi 3 khách');
+  assert.equal(batchState.templateDisabled, false);
+  assert.equal(batchState.live, 'Lê Văn C');
+  assert.equal(batchState.title, 'Lê Văn C');
+  assert.equal(batchState.composer, '');
+  assert.equal(batchState.sentClicks, 3, 'exactly one Send click per customer');
+  assert.equal(batchState.enterKeys, 0, 'no Enter fallback');
+  assert.equal(batchState.session, null);
+  ok('“Tự động gửi” với ảnh (dòng Business Suite không link): tự mở đúng 3 khách liên tiếp, đính 2 ảnh, chờ ảnh tải xong, điền tên từng khách, bấm Gửi đúng 1 lần/khách, nghỉ giữa tin, đánh dấu đã gửi rồi tự dừng', Math.round(elapsedBatch) + 'ms');
+
+  // ---- 12. Bấm "Dừng tự động" giữa lúc nghỉ → không gửi tiếp khách kế ----
+  await setValue('#mt-batch-delay', '10');
+  await setValue('#mt-batch-max', '2');
+  await sleep(300);
+  await clickAction('batch-start');
+  await waitFor(`window.__mtinboxSentLog.length === 4`, 20000, 'second batch run sends Phạm Văn D');
+  await waitFor(`(() => { const sr = ${SR}; return sr.querySelector('#mt-event').textContent.includes('rồi tự mở Hoàng Thị E'); })()`, 5000, 'pause countdown before Hoàng Thị E');
+  const tStop = Date.now();
+  await clickAction('batch-stop');
+  await waitFor(`(() => { const sr = ${SR}; return /Đã dừng tự động gửi/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 5000, 'batch stop during pause');
+  const stopElapsed = Date.now() - tStop;
+  assert.ok(stopElapsed < 2500, 'Stop during the pause must take effect quickly (took ' + stopElapsed + 'ms)');
+  await sleep(4500);
+  assert.equal(await ev(`window.__mtinboxSentLog.length`), 4, 'stopped batch must not send the next customer');
+  const stopState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.map(c => c.status), ev: sr.querySelector('#mt-event').textContent, start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', session: sessionStorage.getItem('mtinbox_batch_v1') }; })()`);
+  assert.equal(stopState.statuses[3], 'sent');
+  assert.equal(stopState.statuses[4], 'pending');
+  assert.equal(stopState.statuses[5], 'pending');
+  assert.match(stopState.ev, /Đã dừng tự động gửi.*Đã gửi 1 khách/);
+  assert.equal(stopState.start, 'Tự động gửi 2 khách');
+  assert.equal(stopState.session, null);
+  ok('Bấm “Dừng tự động” giữa lúc nghỉ: dừng ngay, không gửi tiếp khách kế (Hoàng Thị E vẫn chờ gửi)', Math.round(stopElapsed) + 'ms');
+
+  // ---- 13. Chốt chống gửi nhầm: tiêu đề hội thoại không đổi sang khách kế ----
+  await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: `${base}/inbox?ui=business&name=${encodeURIComponent('Nguyễn Văn A')}&thread=1&wrongtitle=1` });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for wrong-thread test');
+  await ev(`window.__mtinboxTestToggle()`);
+  await waitFor(READY, 6000, 'panel ready for wrong-thread test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for wrong-thread test');
+  await click('button[data-tab="customers"]');
+  await clickAction('scan-threads');
+  await waitFor(`(() => { const sr = ${SR}; const btn = sr.querySelector('#mt-scan-btn'); const st = sr.querySelector('#mt-scan-status'); return btn && !btn.disabled && st && st.textContent.indexOf('Đã quét xong: thấy 12 hội thoại') === 0; })()`, 30000, 'wrong-thread scan 12 threads');
+  await sleep(300);
+  await click('button[data-tab="compose"]');
+  await setValue('#mt-template', 'Chào {full_name}, kiểm tra nhầm nhé!');
+  await setValue('#mt-batch-delay', '3');
+  await setValue('#mt-batch-max', '3');
+  await sleep(300);
+  await ev(`window.confirm = () => true;`);
+  await clickAction('batch-start');
+  await waitFor(`(() => { const sr = ${SR}; return /Không xác nhận được đang mở đúng hội thoại của Trần Thị B/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 40000, 'wrong-thread guard stops batch');
+  const wrong = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { sentLog: window.__mtinboxSentLog.map(x => x.text), statuses: s.customers.map(c => c.status), ev: sr.querySelector('#mt-event').textContent, sendClicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, title: document.getElementById('thread-title').textContent, live: sr.querySelector('#mt-live-name').value }; })()`);
+  assert.deepEqual(wrong.sentLog, ['Chào Nguyễn Văn A, kiểm tra nhầm nhé!']);
+  assert.equal(wrong.statuses[0], 'sent');
+  assert.equal(wrong.statuses[1], 'pending');
+  assert.equal(wrong.statuses[2], 'pending');
+  assert.match(wrong.ev, /tránh gửi nhầm/);
+  assert.match(wrong.ev, /Đã gửi 1\/3 khách/);
+  assert.equal(wrong.sendClicks, 1);
+  assert.equal(wrong.enterKeys, 0);
+  assert.equal(wrong.title, 'Nguyễn Văn A');
+  assert.equal(wrong.live, 'Nguyễn Văn A');
+  ok('Chốt chống gửi nhầm: hàng đợi mở Trần Thị B nhưng tiêu đề vẫn là Nguyễn Văn A → tự dừng, KHÔNG gửi cho B, chỉ A đã gửi');
+
+  // ---- 14. Batch với ảnh bị thiếu (trang chỉ nhận 1/2 ảnh) → dừng, không gửi ----
+  await ev(`sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: `${base}/inbox?ui=business&name=${encodeURIComponent('Nguyễn Văn A')}&thread=1&upload=400&maxattach=1` });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for batch partial-attach test');
+  await waitFor(READY, 6000, 'panel ready for batch partial-attach test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for batch partial-attach test');
+  await click('button[data-tab="compose"]');
+  await waitFor(`(() => { const sr = ${SR}; const t = sr.querySelector('#mt-template'); return !!(t && t.value === 'Chào {full_name}, kiểm tra nhầm nhé!'); })()`, 5000, 'template kept for batch partial-attach test');
+  assert.equal(await pickFiles('#mt-image-input', [{ name: 'uu-dai.png', type: 'image/png', color: '#dc2626' }, { name: 'bang-gia.png', type: 'image/png', color: '#2563eb' }]), 2);
+  await waitFor(`(() => { const sr = ${SR}; return sr.querySelectorAll('.mt-attach-item').length === 2; })()`, 5000, 'two images for batch partial-attach test');
+  await setValue('#mt-batch-delay', '3');
+  await setValue('#mt-batch-max', '3');
+  await sleep(300);
+  await ev(`window.confirm = () => true;`);
+  await clickAction('batch-start');
+  await waitFor(`(() => { const sr = ${SR}; return /Chỉ thấy 1\\/2 ảnh trong ô chat của Trần Thị B/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 15000, 'batch partial-attach stops');
+  await sleep(500);
+  const partialBatch = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { ev: sr.querySelector('#mt-event').textContent, statuses: s.customers.map(c => c.status), ready: document.querySelectorAll('#attach-strip [role="listitem"][data-state="ready"]').length, text: document.getElementById('composer').innerText.trim(), sentLog: window.__mtinboxSentLog.length, clicks: window.__mtinboxSendClicks }; })()`);
+  assert.match(partialBatch.ev, /Chỉ thấy 1\/2 ảnh trong ô chat của Trần Thị B/);
+  assert.match(partialBatch.ev, /KHÔNG gửi/);
+  assert.match(partialBatch.ev, /Đã gửi 0\/3 khách/);
+  assert.equal(partialBatch.statuses[0], 'sent');
+  assert.equal(partialBatch.statuses[1], 'pending');
+  assert.equal(partialBatch.ready, 1, 'only 1 of 2 images attached');
+  assert.equal(partialBatch.text, '', 'text is not filled when the images are incomplete');
+  assert.equal(partialBatch.sentLog, 0);
+  assert.equal(partialBatch.clicks, 0, 'no Send click when images are incomplete');
+  ok('Tự động gửi với ảnh bị thiếu (trang chỉ nhận 1/2 ảnh): báo “Chỉ thấy 1/2 ảnh…”, KHÔNG điền chữ, KHÔNG bấm Gửi và tự dừng');
+
+  // ---- 15. Đã bấm Gửi nhưng trang không phản hồi → không bấm lần hai, không Enter ----
+  await ev(`sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: `${base}/inbox?ui=business&name=${encodeURIComponent('Nguyễn Văn A')}&thread=1&sendmode=noop` });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for batch unconfirmed test');
+  await waitFor(READY, 6000, 'panel ready for batch unconfirmed test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for batch unconfirmed test');
+  await click('button[data-tab="compose"]');
+  await waitFor(`(() => { const sr = ${SR}; const t = sr.querySelector('#mt-template'); return !!(t && t.value === 'Chào {full_name}, kiểm tra nhầm nhé!' && sr.querySelectorAll('.mt-attach-item').length === 2); })()`, 5000, 'template and images kept for batch unconfirmed test');
+  await setValue('#mt-batch-max', '1');
+  await sleep(300);
+  await ev(`window.confirm = () => true;`);
+  await clickAction('batch-start');
+  await waitFor(`(() => { const sr = ${SR}; return /chưa xác nhận được tin đã đi/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 30000, 'unconfirmed batch send stops');
+  await sleep(900);
+  const unconf = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { ev: sr.querySelector('#mt-event').textContent, statuses: s.customers.map(c => c.status), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, sentLog: window.__mtinboxSentLog.length, text: document.getElementById('composer').innerText.trim(), ready: document.querySelectorAll('#attach-strip [role="listitem"][data-state="ready"]').length, start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '' }; })()`);
+  assert.match(unconf.ev, /Em đã bấm Gửi cho Trần Thị B nhưng chưa xác nhận được tin đã đi/);
+  assert.match(unconf.ev, /KHÔNG bấm lần hai để tránh gửi trùng/);
+  assert.match(unconf.ev, /Đã gửi 0\/1 khách/);
+  assert.equal(unconf.statuses[0], 'sent');
+  assert.equal(unconf.statuses[1], 'pending');
+  assert.equal(unconf.clicks, 1, 'Send button clicked exactly once');
+  assert.equal(unconf.enterKeys, 0, 'never falls back to Enter');
+  assert.equal(unconf.sentLog, 0);
+  assert.ok(unconf.text.includes('Chào Trần Thị B, kiểm tra nhầm nhé!'), 'draft stays in the composer for the human to inspect');
+  assert.equal(unconf.ready, 2);
+  assert.equal(unconf.start, 'Tự động gửi 1 khách');
+  ok('Đã bấm Gửi nhưng trang không phản hồi: chỉ bấm Gửi đúng 1 lần, không bấm Enter, không bấm lần hai, giữ nguyên “Chờ gửi” và tự dừng');
+
+  // ---- 16. Khách có link hội thoại: gửi A → tự chuyển trang sang B → tự gửi tiếp B ----
+  await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: urlA });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for URL-batch test');
+  await ev(`window.__mtinboxTestToggle()`);
+  await waitFor(READY, 6000, 'panel ready for URL-batch test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for URL-batch test');
+  await click('button[data-tab="customers"]');
+  await setValue('#mt-bulk-input', [`Nguyễn Văn A | ${urlA}`, `Trần Thị B | ${urlB}`].join('\n'));
+  await clickAction('add-bulk');
+  await waitFor(`(() => { const sr = ${SR}; return sr.querySelectorAll('.mt-cust').length === 2; })()`, 4000, 'two URL customers for URL-batch test');
+  await click('button[data-tab="compose"]');
+  await setValue('#mt-template', 'Chào {full_name}, link nhé!');
+  await setValue('#mt-batch-delay', '3');
+  await setValue('#mt-batch-max', '2');
+  await sleep(400);
+  await ev(`window.confirm = () => true;`);
+  await clickAction('batch-start');
+  await waitFor(`location.search.includes('thread=2') && /Đã gửi tự động xong 2 khách/.test((document.getElementById('mtinbox-host').shadowRoot.querySelector('#mt-event') || {}).textContent || '')`, 30000, 'URL batch finishes on thread 2');
+  const urlBatch = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { href: location.href, log: window.__mtinboxSentLog.map(x => ({ text: x.text, thread: x.thread })), statuses: s.customers.map(c => c.status), ev: sr.querySelector('#mt-event').textContent, composer: document.getElementById('composer').innerText.trim(), session: sessionStorage.getItem('mtinbox_batch_v1'), stop: !!sr.querySelector('[data-action="batch-stop"]'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys }; })()`);
+  assert.equal(urlBatch.href, urlB);
+  assert.deepEqual(urlBatch.log, [
+    { text: 'Chào Nguyễn Văn A, link nhé!', thread: '1' },
+    { text: 'Chào Trần Thị B, link nhé!', thread: '2' }
+  ]);
+  assert.deepEqual(urlBatch.statuses, ['sent', 'sent']);
+  assert.match(urlBatch.ev, /Đã gửi tự động xong 2 khách/);
+  assert.equal(urlBatch.composer, '');
+  assert.equal(urlBatch.session, null);
+  assert.equal(urlBatch.stop, false);
+  assert.equal(urlBatch.clicks, 1, 'on page B only B was sent with one click');
+  assert.equal(urlBatch.enterKeys, 0);
+  ok('Khách có link hội thoại: tự gửi A, tự chuyển trang sang hội thoại B rồi tự gửi tiếp B sau khi trang tải lại (không bấm thêm, không gửi trùng)');
+
+  // ---- 17. Tải lại trang giữa lúc tự động gửi → lượt gửi bị hủy, KHÔNG tự chạy tiếp ----
+  await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: `${base}/inbox?ui=business&name=${encodeURIComponent('Nguyễn Văn A')}&thread=1&upload=300` });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for reload-cancel test');
+  await ev(`window.__mtinboxTestToggle()`);
+  await waitFor(READY, 6000, 'panel ready for reload-cancel test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for reload-cancel test');
+  await click('button[data-tab="customers"]');
+  await clickAction('scan-threads');
+  await waitFor(`(() => { const sr = ${SR}; const btn = sr.querySelector('#mt-scan-btn'); const st = sr.querySelector('#mt-scan-status'); return btn && !btn.disabled && st && st.textContent.indexOf('Đã quét xong: thấy 12 hội thoại') === 0; })()`, 30000, 'reload-cancel scan 12 threads');
+  await sleep(300);
+  await click('button[data-tab="compose"]');
+  await setValue('#mt-template', 'Chào {full_name}, thử tải lại nhé!');
+  await setValue('#mt-batch-delay', '10');
+  await setValue('#mt-batch-max', '3');
+  await sleep(400);
+  await ev(`window.confirm = () => true;`);
+  await clickAction('batch-start');
+  await waitFor(`(() => { const sr = ${SR}; return window.__mtinboxSentLog.length === 1 && sr.querySelector('#mt-event').textContent.includes('rồi tự mở Trần Thị B'); })()`, 20000, 'first customer sent, waiting before the second');
+  await ev(`window.__mtinboxReloadMarker = 1;`);
+  await send('Page.reload', {});
+  await waitFor(`document.readyState === 'complete' && !window.__mtinboxReloadMarker && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready after reload mid-batch');
+  await waitFor(READY, 6000, 'panel ready after reload mid-batch');
+  await sleep(600);
+  const reloadState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.slice(0, 4).map(c => c.status), ev: sr.querySelector('#mt-event').textContent, stop: !!sr.querySelector('[data-action="batch-stop"]'), start: !!(sr.querySelector('[data-action="batch-start"]') || {}).disabled === false, templateDisabled: sr.querySelector('#mt-template').disabled, session: sessionStorage.getItem('mtinbox_batch_v1'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, log: window.__mtinboxSentLog.length }; })()`);
+  assert.equal(reloadState.statuses.join(','), 'sent,pending,pending,pending');
+  assert.match(reloadState.ev, /Lượt tự động gửi trước đã bị dừng/);
+  assert.match(reloadState.ev, /Chờ gửi/);
+  assert.equal(reloadState.stop, false);
+  assert.equal(reloadState.start, true);
+  assert.equal(reloadState.templateDisabled, false);
+  assert.equal(reloadState.session, null);
+  assert.equal(reloadState.clicks, 0);
+  assert.equal(reloadState.enterKeys, 0);
+  await sleep(4000);
+  assert.equal(await ev(`window.__mtinboxSentLog.length`), 1, 'no extra send after a manual reload');
+  assert.equal(await ev(`JSON.parse(localStorage.getItem('mtinbox_test_chrome_storage')).mtinbox_state_v1.customers.slice(0, 4).map(c => c.status).join(',')`), 'sent,pending,pending,pending');
+  ok('Tải lại trang giữa lúc tự động gửi: lượt gửi bị hủy (báo rõ trong panel), KHÔNG tự chạy tiếp và không gửi thêm sau khi tải lại');
+
   console.log('\n' + passed + ' browser checks passed');
 } finally {
   try { if (ws && ws.readyState === 1) ws.close(); } catch (e) {}

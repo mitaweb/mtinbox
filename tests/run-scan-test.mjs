@@ -246,6 +246,17 @@ try {
   assert.equal(await page.ev(`document.querySelector('#thread-list .thread.is-selected') && document.querySelector('#thread-list .thread.is-selected').dataset.thread`), '4');
   ok('Bấm mở khách không link sẽ bấm đúng dòng hội thoại tương ứng');
 
+  // The real extension renders the batch box on the compose tab (not clicked here: this test never sends).
+  const batchUi = await page.ev(`(() => { const sr = ${SR}; const box = sr.querySelector('#mt-batch-box'); const btn = sr.querySelector('#mt-batch-start'); return { box: !!box, label: btn ? btn.textContent : '', disabled: btn ? btn.disabled : null, delay: (sr.querySelector('#mt-batch-delay') || {}).value, max: (sr.querySelector('#mt-batch-max') || {}).value, status: (sr.querySelector('#mt-batch-status') || {}).textContent || '', stop: !!sr.querySelector('[data-action="batch-stop"]') }; })()`);
+  assert.equal(batchUi.box, true);
+  assert.equal(batchUi.label, 'Tự động gửi 14 khách');
+  assert.equal(batchUi.disabled, false);
+  assert.equal(batchUi.delay, '6');
+  assert.equal(batchUi.max, '30');
+  assert.match(batchUi.status, /Còn 14 khách chờ gửi có thể mở tự động/);
+  assert.equal(batchUi.stop, false);
+  ok('Extension thật hiện mục “Tự động gửi lần lượt” trong tab Soạn tin: nút “Tự động gửi 14 khách”, nghỉ 6 giây, tối đa 30 khách/lượt');
+
   // Toggle the panel closed and open again through the action handler.
   const closeRes = await worker.ev(`mtInboxActionClick(${inboxTab.id})`);
   assert.equal(closeRes.ok, true);

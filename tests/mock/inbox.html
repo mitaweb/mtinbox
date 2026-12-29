@@ -86,6 +86,11 @@
       var sentLog = [];
       try { sentLog = JSON.parse(sessionStorage.getItem('__mtinboxSentLog') || '[]'); } catch (e) {}
       window.__mtinboxSentLog = sentLog;
+      var currentThread = params.get('thread') || '';
+      // ?sendmode=noop: clicking Gửi does nothing (to test "sent not confirmed").
+      var noopSend = params.get('sendmode') === 'noop';
+      window.__mtinboxSendClicks = 0;
+      window.__mtinboxEnterKeys = 0;
       function recordSent(rec) {
         sentLog.push(rec);
         try { sessionStorage.setItem('__mtinboxSentLog', JSON.stringify(sentLog)); } catch (e) {}
@@ -178,6 +183,7 @@
       });
 
       function send() {
+        if (noopSend) return;
         var text = composer.innerText.replace(/\u200b/g, '').trim();
         var uploading = attachments.some(function (a) { return a.state === 'uploading'; });
         var ready = attachments.filter(function (a) { return a.state === 'ready'; });
@@ -198,7 +204,7 @@
         recordSent({
           text: text,
           attachments: ready.map(function (a) { return a.name; }),
-          thread: params.get('thread') || ''
+          thread: currentThread
         });
         log.scrollTop = log.scrollHeight;
         composer.innerText = '';
@@ -208,9 +214,9 @@
       }
 
       composer.addEventListener('input', sync);
-      sendBtn.addEventListener('click', function (e) { e.preventDefault(); send(); });
+      sendBtn.addEventListener('click', function (e) { e.preventDefault(); window.__mtinboxSendClicks += 1; send(); });
       composer.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+        if (e.key === 'Enter' && !e.shiftKey) { window.__mtinboxEnterKeys += 1; e.preventDefault(); send(); }
       });
       sync();
 
@@ -225,8 +231,16 @@
       var threadList = document.getElementById('thread-list');
       var loadedCount = 0;
       function selectBusinessThread(tname, n) {
-        document.getElementById('thread-title').textContent = tname;
+        // ?wrongtitle=1 simulates a click that does not switch the conversation
+        // header (recycled/stale thread) to test the wrong-thread guard.
+        if (params.get('wrongtitle') !== '1') document.getElementById('thread-title').textContent = tname;
         document.title = 'Inbox - ' + tname;
+        currentThread = String(n);
+        // Switching threads shows that thread's own (empty) composer, like Messenger.
+        composer.innerText = '';
+        attachments = [];
+        renderAttachments();
+        sync();
         log.innerHTML = '<div class="msg in">Shop ơi còn hàng không ạ?</div>';
         var rows = threadList.querySelectorAll('.thread');
         for (var r = 0; r < rows.length; r++) rows[r].classList.remove('is-selected');

@@ -558,6 +558,53 @@
   cursor: pointer;
 }
 
+.mt-batch {
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  background: #f8fbff;
+  padding: 10px;
+}
+
+.mt-batch .mt-label {
+  flex-wrap: wrap;
+}
+
+.mt-batch .mt-hint {
+  white-space: normal;
+}
+
+.mt-batch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--mt-muted);
+}
+
+.mt-field .mt-input {
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+
+.mt-input:disabled,
+.mt-textarea:disabled {
+  background: #f1f5f9;
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+.mt-check input:disabled {
+  cursor: not-allowed;
+}
+
 .mt-event {
   padding: 8px 10px;
   border: 1px solid var(--mt-line);
