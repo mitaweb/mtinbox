@@ -61,6 +61,10 @@
     autoNext: true,
     batchDelaySec: BATCH_DEFAULT_DELAY_SEC,
     batchMax: BATCH_DEFAULT_MAX,
+    // Saved in-progress batch (which customers of the planned run are still
+    // waiting) so "Tiếp tục gửi" can pick up after Stop, an error, a reload or
+    // closing/reopening the tab. Never auto-starts on its own.
+    batchCheckpoint: null,
     panelOpen: false,
     userToggledPanel: false
   };
@@ -310,6 +314,8 @@
     if (typeof saved.autoNext === 'boolean') state.autoNext = saved.autoNext;
     if (typeof saved.batchDelaySec === 'number' && isFinite(saved.batchDelaySec)) state.batchDelaySec = saved.batchDelaySec;
     if (typeof saved.batchMax === 'number' && isFinite(saved.batchMax)) state.batchMax = saved.batchMax;
+    var savedBatch = normalizeBatchCheckpoint(saved.batchCheckpoint);
+    state.batchCheckpoint = savedBatch && batchPendingEligibleIds(savedBatch.pendingIds).length ? savedBatch : null;
     if (typeof saved.panelOpen === 'boolean') state.panelOpen = saved.panelOpen;
     if (typeof saved.userToggledPanel === 'boolean') state.userToggledPanel = saved.userToggledPanel;
     if (saved.activeId && state.customers.some(function (c) { return c.id === saved.activeId; })) {
@@ -331,6 +337,7 @@
         autoNext: state.autoNext,
         batchDelaySec: state.batchDelaySec,
         batchMax: state.batchMax,
+        batchCheckpoint: state.batchCheckpoint,
         panelOpen: state.panelOpen,
         userToggledPanel: state.userToggledPanel
       };
@@ -519,7 +526,10 @@
 
     switch (action) {
       case 'batch-start':
-        handleBatchStart();
+        handleBatchStart(false);
+        break;
+      case 'batch-new':
+        handleBatchStart(true);
         break;
       case 'batch-stop':
         handleBatchStop();
@@ -827,7 +837,59 @@
     });
   }
 
+  function normalizeBatchCheckpoint(cp) {
+    if (!cp || typeof cp !== 'object') return null;
+    var ids = [];
+    var seen = {};
+    (Array.isArray(cp.pendingIds) ? cp.pendingIds : []).forEach(function (id) {
+      if (typeof id === 'string' && id && !seen[id]) { seen[id] = true; ids.push(id); }
+    });
+    if (!ids.length) return null;
+    var planned = Number(cp.planned);
+    if (!isFinite(planned) || planned < 0) planned = ids.length;
+    var sent = Number(cp.sent);
+    if (!isFinite(sent) || sent < 0) sent = 0;
+    var delaySec = Number(cp.delaySec);
+    if (!isFinite(delaySec)) delaySec = BATCH_DEFAULT_DELAY_SEC;
+    return {
+      id: String(cp.id || ''),
+      startedAt: Number(cp.startedAt) || Date.now(),
+      planned: Math.max(planned, sent + ids.length),
+      sent: sent,
+      delaySec: delaySec,
+      pendingIds: ids
+    };
+  }
+
+  function batchPendingEligibleIds(ids) {
+    var out = [];
+    (ids || []).forEach(function (id) {
+      var c = findCustomer(id);
+      if (c && c.status === STATUS.PENDING && isBatchNameUsable(c.name) && batchOpenable(c)) out.push(id);
+    });
+    return out;
+  }
+
+  // The saved checkpoint, trimmed to customers that are still pending and
+  // openable. Returns null when there is nothing left to continue.
+  function savedBatch() {
+    var cp = normalizeBatchCheckpoint(state.batchCheckpoint);
+    if (!cp) return null;
+    var ids = batchPendingEligibleIds(cp.pendingIds);
+    if (!ids.length) return null;
+    return {
+      id: cp.id,
+      startedAt: cp.startedAt,
+      planned: cp.sent + ids.length,
+      sent: cp.sent,
+      delaySec: cp.delaySec,
+      pendingIds: ids
+    };
+  }
+
   function batchStartLabel() {
+    var saved = savedBatch();
+    if (saved) return 'Tiếp tục gửi ' + saved.pendingIds.length + ' khách';
     var eligible = batchEligible().length;
     if (!eligible) return 'Chưa có khách chờ gửi';
     var max = batchMaxCount();
@@ -837,7 +899,11 @@
 
   function batchStatusText() {
     if (batchActive()) {
-      return 'Đang tự động gửi: đã gửi ' + batchRun.sent + '/' + batchRun.planned + ' khách trong lượt này. Giữ tab này mở; bấm “Dừng tự động” để dừng sau bước hiện tại.';
+      return 'Đang tự động gửi: đã gửi ' + batchRun.sent + '/' + batchRun.planned + ' khách trong lượt này. Tiến độ được lưu sau từng khách; bấm “Dừng tự động” để dừng sau bước hiện tại.';
+    }
+    var saved = savedBatch();
+    if (saved) {
+      return 'Lượt trước đã gửi ' + saved.sent + '/' + saved.planned + ' khách, còn ' + saved.pendingIds.length + ' khách trong lượt. Bấm “Tiếp tục gửi” để gửi tiếp — tiến độ được lưu kể cả khi tải lại trang hay đóng tab.';
     }
     var eligible = batchEligible().length;
     if (!eligible) return 'Chưa có khách chờ gửi có thể mở tự động (cần khách đã quét có vị trí dòng, hoặc có link hội thoại, và tên khách rõ ràng).';
@@ -854,7 +920,9 @@
     var delaySec = Math.round(batchDelayMs() / 1000);
     var maxCount = batchMaxCount();
     var eligible = batchEligible().length;
+    var saved = active ? null : savedBatch();
     var startLabel = batchStartLabel();
+    var startDisabled = ui.busy || (!saved && !eligible);
     return '<section class="mt-section mt-batch" id="mt-batch-box">' +
       '<div class="mt-label">Tự động gửi lần lượt <span class="mt-hint">một lần bấm · tự mở &amp; gửi từng khách</span></div>' +
       '<div class="mt-batch-grid">' +
@@ -868,10 +936,17 @@
       '<div class="mt-actions">' +
         (active
           ? '<button type="button" class="mt-btn mt-btn-stop" data-action="batch-stop" id="mt-batch-stop">Dừng tự động</button>'
-          : '<button type="button" class="mt-btn mt-btn-primary" data-action="batch-start" id="mt-batch-start"' + ((!eligible || ui.busy) ? ' disabled' : '') + '>' + esc(startLabel) + '</button>') +
+          : '<button type="button" class="mt-btn mt-btn-primary" data-action="batch-start" id="mt-batch-start"' + (startDisabled ? ' disabled' : '') + '>' + esc(startLabel) + '</button>') +
       '</div>' +
+      (saved
+        ? '<div class="mt-actions mt-actions-sub">' +
+            '<button type="button" class="mt-btn mt-btn-ghost" data-action="batch-new" id="mt-batch-new"' + (ui.busy ? ' disabled' : '') + ' title="Bỏ tiến độ lượt đã lưu và bắt đầu lượt mới theo cài đặt tối đa hiện tại">Bắt đầu lượt mới</button>' +
+          '</div>'
+        : '') +
       '<div class="mt-note' + (active ? ' is-scanning' : '') + '" id="mt-batch-status">' + esc(batchStatusText()) + '</div>' +
-      '<div class="mt-note">Bấm một lần: em tự mở từng khách chờ gửi, đính ảnh (nếu có), điền tin và bấm Gửi đúng một lần cho mỗi khách rồi nghỉ giữa các tin. Em tự dừng nếu không xác nhận được đúng tên khách, ô chat có sẵn nội dung, ảnh chưa sẵn sàng hoặc tin chưa xác nhận đã gửi — không bấm Gửi lần hai. Nên thử 1–2 khách trước; đừng đặt thời gian nghỉ quá ngắn.</div>' +
+      '<div class="mt-note">' + (saved
+        ? '“Tiếp tục gửi” làm nốt các khách còn lại của lượt đã lưu (dùng mẫu tin &amp; ảnh hiện tại). “Bắt đầu lượt mới” bỏ tiến độ cũ và áp dụng “Tối đa mỗi lượt”.'
+        : 'Bấm một lần: em tự mở từng khách chờ gửi, đính ảnh (nếu có), điền tin và bấm Gửi đúng một lần cho mỗi khách rồi nghỉ giữa các tin. Em tự dừng nếu không xác nhận được đúng tên khách, ô chat có sẵn nội dung, ảnh chưa sẵn sàng hoặc tin chưa xác nhận đã gửi — không bấm Gửi lần hai. Nên thử 1–2 khách trước; đừng đặt thời gian nghỉ quá ngắn.') + '</div>' +
     '</section>';
   }
 
@@ -880,7 +955,7 @@
     var btn = viewEl.querySelector('#mt-batch-start');
     if (btn) {
       btn.textContent = batchStartLabel();
-      btn.disabled = ui.busy || !batchEligible().length;
+      btn.disabled = ui.busy || (!savedBatch() && !batchEligible().length);
     }
     var st = viewEl.querySelector('#mt-batch-status');
     if (st) st.textContent = batchStatusText();
@@ -2715,6 +2790,7 @@
       }
     });
     if (!n) { toast('Không có khách nào ở trạng thái Đã gửi.', 'info'); return; }
+    state.batchCheckpoint = null;
     saveState();
     renderView();
     toast('Đã đưa ' + n + ' khách về trạng thái Chờ gửi.', 'success');
@@ -2725,6 +2801,7 @@
     if (!window.confirm('Xóa toàn bộ ' + state.customers.length + ' khách khỏi danh sách?')) return;
     state.customers = [];
     state.activeId = null;
+    state.batchCheckpoint = null;
     saveState();
     renderView();
     toast('Đã xóa toàn bộ danh sách khách.', 'info');
@@ -3218,6 +3295,116 @@
     return needle.length > 30 && hay.indexOf(needle.slice(0, 30)) !== -1;
   }
 
+  function normalizedMessageLines(text) {
+    var t = String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(/\u200b/g, '');
+    var lines = t.split('\n').map(function (line) { return Core.normalizeSpace(line); });
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    while (lines.length && !lines[0]) lines.shift();
+    return lines;
+  }
+
+  // A raw newline character inside a text node is exactly what Facebook's
+  // Lexical composer flattens when sending; real line breaks (Shift+Enter)
+  // are <br> / paragraph nodes and contain no "\n" in text nodes.
+  function composerHasRawNewline(el) {
+    var found = false;
+    try {
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+      var n;
+      while ((n = walker.nextNode())) {
+        if (/[\r\n]/.test(n.nodeValue || '')) { found = true; break; }
+      }
+    } catch (e) {}
+    return found;
+  }
+
+  // Facebook's Lexical composer shows raw "\n" characters as line breaks but
+  // sends them collapsed on one line. Requiring the same non-empty lines in
+  // order — with no raw newline left in text nodes — verifies that real editor
+  // line breaks (like Shift+Enter) were made.
+  function composerLinesMatch(el, text) {
+    var want = normalizedMessageLines(text);
+    if (want.length <= 1) return true;
+    if (composerHasRawNewline(el)) return false;
+    var got = normalizedMessageLines(el.innerText || el.textContent || '');
+    if (got.length !== want.length) return false;
+    for (var i = 0; i < want.length; i++) {
+      if (got[i] !== want[i]) return false;
+    }
+    return true;
+  }
+
+  function composerMessageMatches(el, text) {
+    return composerHasText(el, text) && composerLinesMatch(el, text);
+  }
+
+  function composerBreakCount(el) {
+    var t = String(el.innerText || '').replace(/\r\n?/g, '\n');
+    var m = t.match(/\n/g);
+    return m ? m.length : 0;
+  }
+
+  function composerBreakIncreased(el, before, beforeText) {
+    if (!el || !el.isConnected) return false;
+    if (composerBreakCount(el) > before) return true;
+    return String(el.innerText || '').length > beforeText.length && composerBreakCount(el) > before;
+  }
+
+  async function waitComposerBreak(el, before, beforeText, timeoutMs) {
+    var start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (composerBreakIncreased(el, before, beforeText)) return true;
+      await sleep(25);
+    }
+    return composerBreakIncreased(el, before, beforeText);
+  }
+
+  // Insert one real line break. On Facebook's Lexical editor, a synthetic
+  // `beforeinput` with inputType=insertLineBreak is the same path as
+  // Shift+Enter and creates a proper line-break node; `execCommand('insertText',
+  // 'a\nb')` or `execCommand('insertLineBreak')` would only leave a literal
+  // "\n" in a text node that Facebook flattens when sending. Never sends a plain
+  // Enter (which could trigger the page's Send shortcut).
+  async function insertComposerLineBreak(composer) {
+    var before = composerBreakCount(composer);
+    var beforeText = String(composer.innerText || '');
+    var handled = false;
+    try {
+      var be = new InputEvent('beforeinput', {
+        inputType: 'insertLineBreak',
+        bubbles: true,
+        cancelable: true,
+        composed: true
+      });
+      var notPrevented = composer.dispatchEvent(be);
+      handled = !notPrevented || be.defaultPrevented;
+    } catch (e) {}
+    if (handled) {
+      // The editor accepted the command (Lexical does preventDefault); give it
+      // time to update the DOM. Don't issue a second command (would add two).
+      return waitComposerBreak(composer, before, beforeText, 900);
+    }
+    if (await waitComposerBreak(composer, before, beforeText, 80)) return true;
+    // Some editor versions listen to keydown Shift+Enter instead.
+    try {
+      var base = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true, bubbles: true, cancelable: true, composed: true, view: window };
+      ['keydown', 'keyup'].forEach(function (type) {
+        var ev = new KeyboardEvent(type, base);
+        try {
+          Object.defineProperty(ev, 'keyCode', { get: function () { return 13; } });
+          Object.defineProperty(ev, 'which', { get: function () { return 13; } });
+        } catch (e) {}
+        composer.dispatchEvent(ev);
+      });
+    } catch (e) {}
+    if (await waitComposerBreak(composer, before, beforeText, 220)) return true;
+    // Plain contenteditable fallback (not Lexical): native line-break command.
+    try { document.execCommand('insertLineBreak'); } catch (e) {}
+    if (await waitComposerBreak(composer, before, beforeText, 180)) return true;
+    try { document.execCommand('insertParagraph'); } catch (e) {}
+    return waitComposerBreak(composer, before, beforeText, 180);
+  }
+
   function isComposerEmpty(el) {
     return Core.normalizeSpace(el.innerText || el.textContent || '').replace(/\u200b/g, '').length === 0;
   }
@@ -3232,18 +3419,36 @@
       sel.removeAllRanges();
       sel.addRange(range);
     } catch (e) {}
-    try { document.execCommand('insertText', false, text); } catch (e) {}
-    await sleep(120);
-    if (composerHasText(composer, text)) return true;
+    var normalized = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    var lines = normalized.split('\n');
+    try {
+      if (lines[0]) document.execCommand('insertText', false, lines[0]);
+      else document.execCommand('delete');
+    } catch (e) {}
+    await sleep(lines.length > 1 ? 60 : 120);
+    if (lines.length > 1) {
+      for (var i = 1; i < lines.length; i++) {
+        var broke = await insertComposerLineBreak(composer);
+        if (!broke) return false;
+        await sleep(25);
+        if (lines[i]) {
+          try { document.execCommand('insertText', false, lines[i]); } catch (e) {}
+          await sleep(35);
+        }
+      }
+      await sleep(100);
+      return composerMessageMatches(composer, normalized);
+    }
+    if (composerHasText(composer, normalized)) return true;
     // If the composer became empty, the user likely sent/cleared it while we were verifying.
     // Don't fight the page by refilling.
     if (isComposerEmpty(composer)) return false;
     try {
-      composer.textContent = text;
-      composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: text }));
+      composer.textContent = normalized;
+      composer.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: false, inputType: 'insertText', data: normalized }));
     } catch (e) {}
     await sleep(150);
-    return composerHasText(composer, text);
+    return composerHasText(composer, normalized);
   }
 
   var SEND_LABEL_RE = /^(gửi|send)( tin nhắn| message| now| bây giờ)?$/i;
@@ -3510,6 +3715,7 @@
         planned: run.planned,
         delayMs: run.delayMs,
         startedAt: run.startedAt,
+        pendingIds: (run.pendingIds || []).slice(),
         navPending: !!navPending,
         // Wall-clock time of our own navigation, so a stale flag can never
         // auto-start a batch when the user comes back to the inbox later.
@@ -3519,13 +3725,39 @@
     } catch (e) {}
   }
 
-  function pickBatchTarget(resumeId) {
-    if (resumeId) {
-      var r = findCustomer(resumeId);
-      if (r && r.status === STATUS.PENDING && isBatchNameUsable(r.name) && batchOpenable(r)) return r;
+  function saveBatchCheckpoint(run) {
+    if (!run) { state.batchCheckpoint = null; return; }
+    var remaining = batchPendingEligibleIds(run.pendingIds);
+    if (!remaining.length) {
+      state.batchCheckpoint = null;
+      return;
     }
-    var list = batchEligible();
-    return list.length ? list[0] : null;
+    state.batchCheckpoint = {
+      id: run.runId,
+      startedAt: run.startedAt,
+      planned: run.planned,
+      sent: run.sent,
+      delaySec: Math.round((Number(run.delayMs) || batchDelayMs()) / 1000),
+      pendingIds: remaining
+    };
+  }
+
+  function pickBatchTarget(run, resumeId) {
+    var ids = run && Array.isArray(run.pendingIds) ? run.pendingIds : [];
+    if (!ids.length) return null;
+    function usable(id) {
+      var c = findCustomer(id);
+      return (c && c.status === STATUS.PENDING && isBatchNameUsable(c.name) && batchOpenable(c)) ? c : null;
+    }
+    if (resumeId && ids.indexOf(resumeId) !== -1) {
+      var r = usable(resumeId);
+      if (r) return r;
+    }
+    for (var i = 0; i < ids.length; i++) {
+      var c = usable(ids[i]);
+      if (c) return c;
+    }
+    return null;
   }
 
   // Wait until the visible conversation header shows the target customer AND a
@@ -3658,8 +3890,8 @@
     if (hasImages && !attachmentsStillReady(composer, attachRes.before, attachRes.expected)) {
       return { status: 'error', message: 'Ảnh của ' + name + ' vừa thay đổi hoặc chưa sẵn sàng ngay trước lúc gửi — em dừng, KHÔNG gửi. Anh kiểm tra ô chat rồi chạy lại nhé.' };
     }
-    if (message && !composerHasText(composer, message)) {
-      return { status: 'error', message: 'Chữ trong ô chat của ' + name + ' không còn đúng như mẫu — em dừng, KHÔNG gửi.' };
+    if (message && !composerMessageMatches(composer, message)) {
+      return { status: 'error', message: 'Chữ trong ô chat của ' + name + ' không còn đúng như mẫu (kể cả xuống dòng) — em dừng, KHÔNG gửi.' };
     }
     var preBtn = findSendButton(composer);
     if (!preBtn || isDisabled(preBtn)) {
@@ -3685,7 +3917,14 @@
       if (!clicked) {
         return { status: 'error', message: 'Nút Gửi của trang chưa sẵn sàng cho ' + name + ' nên em chưa bấm — em dừng, KHÔNG gửi. Anh kiểm tra ô chat rồi chạy lại nhé.' };
       }
-      return { status: 'error', message: 'Em đã bấm Gửi cho ' + name + ' nhưng chưa xác nhận được tin đã đi (chờ ~9 giây). Em dừng và KHÔNG bấm lần hai để tránh gửi trùng — anh xem lại hội thoại của ' + name + ' trong Facebook nhé.' };
+      // Mark as "Lỗi" (not pending) so pressing Continue later can NEVER resend
+      // this customer automatically in case Facebook did deliver the message
+      // but the confirmation was slow. The human checks and sets the status.
+      c.status = STATUS.ERROR;
+      c.sentAt = null;
+      c.updatedAt = Date.now();
+      persistNow();
+      return { status: 'error', message: 'Em đã bấm Gửi cho ' + name + ' nhưng chưa xác nhận được tin đã đi (chờ ~9 giây). Em dừng và KHÔNG bấm lần hai để tránh gửi trùng — anh xem lại hội thoại của ' + name + ' trong Facebook nhé. Khách này được đánh dấu “Lỗi” để không bị tự gửi lại khi tiếp tục; nếu tin đã đi, anh bấm biểu tượng trạng thái để chuyển sang “Đã gửi”.' };
     }
 
     // 9) Confirmed: mark sent.
@@ -3704,8 +3943,8 @@
     var reason = 'done';
     var draftCustomer = null;
     try {
-      while (!run.cancel && run.sent < run.planned) {
-        var c = pickBatchTarget(run.resumeId);
+      while (!run.cancel) {
+        var c = pickBatchTarget(run, run.resumeId);
         run.resumeId = null;
         if (!c) break;
 
@@ -3714,6 +3953,8 @@
         // clicking their row inside the page (no reload).
         if (c.url && c.url !== location.href) {
           run.resumeId = c.id;
+          saveBatchCheckpoint(run);
+          persistNow();
           persistBatchRun(run, true, c.id);
           state.activeId = c.id;
           persistNow();
@@ -3736,10 +3977,13 @@
         var res = await batchSendOne(c, run);
         if (res.status === 'sent') {
           run.sent += 1;
+          run.pendingIds = (run.pendingIds || []).filter(function (id) { return id !== c.id; });
+          saveBatchCheckpoint(run);
+          persistNow();
           persistBatchRun(run, false, null);
           renderView();
-          if (run.cancel || run.sent >= run.planned) break;
-          var upcoming = pickBatchTarget(null);
+          if (run.cancel) break;
+          var upcoming = pickBatchTarget(run, null);
           if (!upcoming) break;
           var waited = await batchWait(run, upcoming);
           if (!waited) break;
@@ -3751,6 +3995,9 @@
           reason = 'error';
           run.failMessage = res.message || '';
           draftCustomer = (res.message && /ô chat/.test(res.message)) ? c : null;
+          // An unconfirmed Send is marked Lỗi, not pending, so it is removed
+          // from the saved remainder; pending customers stay resumable.
+          run.pendingIds = batchPendingEligibleIds(run.pendingIds);
           break;
         }
       }
@@ -3766,8 +4013,18 @@
   function finishBatch(run, reason, draftCustomer) {
     clearBatchSession();
     if (batchRun === run) batchRun = null;
+    if (reason === 'done') {
+      state.batchCheckpoint = null;
+    } else {
+      run.pendingIds = batchPendingEligibleIds(run.pendingIds);
+      saveBatchCheckpoint(run);
+    }
+    persistNow();
     var done = run.sent;
+    var savedNow = reason === 'done' ? null : savedBatch();
+    var remain = savedNow ? savedNow.pendingIds.length : 0;
     var left = batchEligible().length;
+    var continueHint = remain ? ' Còn ' + remain + ' khách của lượt đã được lưu — bấm “Tiếp tục gửi ' + remain + ' khách” để gửi tiếp.' : '';
     if (reason === 'done') {
       setEvent('sent', 'Đã gửi tự động xong ' + done + ' khách' + (left
         ? '. Còn ' + left + ' khách chờ gửi — bấm “Tự động gửi” lần nữa để gửi tiếp.'
@@ -3776,12 +4033,14 @@
     } else if (reason === 'cancelled') {
       var cMsg = 'Đã dừng tự động gửi. Đã gửi ' + done + ' khách trong lượt này.';
       if (draftCustomer) cMsg += ' Tin của ' + draftCustomer.name + ' chưa gửi — đang điền sẵn trong ô chat để anh tự xem rồi gửi hoặc xóa.';
+      cMsg += continueHint;
       setEvent('warn', cMsg);
-      toast('Đã dừng tự động gửi (' + done + ' khách trong lượt này).', 'info');
+      toast('Đã dừng tự động gửi (' + done + ' khách trong lượt này).' + (remain ? ' Tiến độ đã lưu.' : ''), 'info');
     } else {
       var base = run.failMessage || 'Có lỗi khi tự động gửi.';
       var fMsg = base + ' Đã gửi ' + done + '/' + run.planned + ' khách trong lượt này.';
       if (draftCustomer && base.indexOf('ô chat') === -1) fMsg += ' Ô chat của ' + draftCustomer.name + ' đang có bản nháp chưa gửi.';
+      fMsg += continueHint;
       setEvent('warn', fMsg);
       toast(done
         ? 'Tự động gửi đã dừng (đã gửi ' + done + ' khách) — anh xem thông báo trong panel nhé.'
@@ -3791,7 +4050,7 @@
     renderView();
   }
 
-  function handleBatchStart() {
+  function handleBatchStart(forceNew) {
     if (batchActive() || ui.busy) return;
     if (scan.active) {
       toast('Đang quét hội thoại — anh đợi quét xong rồi hãy bấm tự động gửi nhé.', 'warn');
@@ -3803,35 +4062,66 @@
       toast('Anh nhập nội dung tin nhắn (hoặc chèn ảnh) trước nhé.', 'warn');
       return;
     }
-    var eligible = batchEligible();
-    if (!eligible.length) {
-      toast('Chưa có khách chờ gửi có thể mở tự động. Anh cần khách đã quét (có vị trí dòng) hoặc có link hội thoại và tên rõ ràng.', 'warn');
-      return;
+    var saved = forceNew ? null : savedBatch();
+    var plannedIds;
+    var planned;
+    var prevSent = 0;
+    var runId = 'b' + Date.now();
+    var startedAt = Date.now();
+    if (saved) {
+      plannedIds = saved.pendingIds.slice();
+      prevSent = saved.sent;
+      planned = prevSent + plannedIds.length;
+      runId = saved.id || runId;
+      startedAt = saved.startedAt || startedAt;
+    } else {
+      var eligible = batchEligible();
+      if (!eligible.length) {
+        toast('Chưa có khách chờ gửi có thể mở tự động. Anh cần khách đã quét (có vị trí dòng) hoặc có link hội thoại và tên rõ ràng.', 'warn');
+        return;
+      }
+      var max = batchMaxCount();
+      var count = max > 0 ? Math.min(eligible.length, max) : eligible.length;
+      plannedIds = eligible.slice(0, count).map(function (c) { return c.id; });
+      planned = plannedIds.length;
     }
-    var max = batchMaxCount();
-    var planned = max > 0 ? Math.min(eligible.length, max) : eligible.length;
     var delayMs = batchDelayMs();
-    var msg = 'Tự động gửi lần lượt cho ' + planned + ' khách?\n\n' +
-      'Mỗi khách: mở đúng hội thoại → ' + (attachments.length ? 'đính ' + attachments.length + ' ảnh, chờ ảnh tải xong → ' : '') + 'điền tin → bấm Gửi đúng 1 lần → nghỉ ' + Math.round(delayMs / 1000) + ' giây.\n\n' +
-      'Em tự dừng nếu không xác nhận được đúng tên khách, ô chat có sẵn nội dung, ảnh chưa sẵn sàng hoặc tin chưa xác nhận đã gửi (không bấm Gửi lần hai).';
+    var flow = 'Mỗi khách: mở đúng hội thoại → ' + (attachments.length ? 'đính ' + attachments.length + ' ảnh, chờ ảnh tải xong → ' : '') + 'điền tin → bấm Gửi đúng 1 lần → nghỉ ' + Math.round(delayMs / 1000) + ' giây.';
+    var safety = 'Em tự dừng nếu không xác nhận được đúng tên khách, ô chat có sẵn nội dung, ảnh chưa sẵn sàng hoặc tin chưa xác nhận đã gửi (không bấm Gửi lần hai). Tiến độ được lưu sau mỗi khách để có thể tiếp tục sau.';
+    var msg;
+    if (saved) {
+      msg = 'Tiếp tục lượt tự động gửi trước: còn ' + plannedIds.length + ' khách (đã gửi ' + prevSent + '/' + planned + ')?\n\n' + flow + '\n\n' + safety;
+    } else {
+      msg = 'Tự động gửi lần lượt cho ' + planned + ' khách?' + (forceNew && state.batchCheckpoint ? ' (Bỏ tiến độ lượt trước đã lưu.)' : '') + '\n\n' + flow + '\n\n' + safety;
+    }
     if (!window.confirm(msg)) return;
 
     // A leftover "Chỉ điền" watcher must not auto-open a customer mid-batch.
     if (pendingSend) { clearInterval(sendWatchTimer); pendingSend = null; }
     clearTimeout(navTimer);
     batchRun = {
-      runId: 'b' + Date.now(),
+      runId: runId,
       cancel: false,
-      sent: 0,
+      sent: prevSent,
       planned: planned,
       delayMs: delayMs,
-      startedAt: Date.now(),
-      resumeId: null
+      startedAt: startedAt,
+      resumeId: null,
+      pendingIds: plannedIds.slice()
     };
+    state.batchCheckpoint = {
+      id: runId,
+      startedAt: startedAt,
+      planned: planned,
+      sent: prevSent,
+      delaySec: Math.round(delayMs / 1000),
+      pendingIds: plannedIds.slice()
+    };
+    persistNow();
     ui.liveNameEdited = false;
     setBusy(true);
     renderView();
-    toast('Bắt đầu tự động gửi ' + planned + ' khách…', 'info');
+    toast((saved ? 'Tiếp tục tự động gửi ' : 'Bắt đầu tự động gửi ') + plannedIds.length + ' khách…', 'info');
     runBatchLoop();
   }
 
@@ -3857,20 +4147,42 @@
     if (!saved.active || !saved.navPending || !fresh) {
       clearBatchSession();
       if (saved.active) {
-        setEvent('warn', 'Lượt tự động gửi trước đã bị dừng (trang được tải lại hoặc mở quá lâu). Khách chưa gửi vẫn ở trạng thái “Chờ gửi” — anh kiểm tra hội thoại đang mở rồi bấm tự động gửi lại nhé.');
+        var cp = savedBatch();
+        var tail = cp ? ' Tiến độ đã được lưu: còn ' + cp.pendingIds.length + ' khách trong lượt — bấm “Tiếp tục gửi ' + cp.pendingIds.length + ' khách” để gửi tiếp.' : '';
+        setEvent('warn', 'Lượt tự động gửi trước đã bị dừng (trang được tải lại hoặc mở quá lâu). Khách chưa gửi vẫn ở trạng thái “Chờ gửi”.' + tail);
       }
       return;
     }
+    var pendingIds = batchPendingEligibleIds(saved.pendingIds);
+    if (!pendingIds.length) {
+      var cps = savedBatch();
+      if (cps) pendingIds = cps.pendingIds.slice();
+    }
+    if (!pendingIds.length) { clearBatchSession(); return; }
+    var prevSent = Number(saved.sent) || 0;
+    var planned = Number(saved.planned) || (prevSent + pendingIds.length);
     var run = {
       runId: saved.runId || ('b' + Date.now()),
       cancel: false,
-      sent: Number(saved.sent) || 0,
-      planned: Number(saved.planned) || 0,
+      sent: prevSent,
+      planned: Math.max(planned, prevSent + pendingIds.length),
       delayMs: Number(saved.delayMs) || BATCH_DEFAULT_DELAY_SEC * 1000,
       startedAt: saved.startedAt || Date.now(),
-      resumeId: saved.pendingId || null
+      resumeId: saved.pendingId || null,
+      pendingIds: pendingIds
     };
     batchRun = run;
+    if (!state.batchCheckpoint) {
+      state.batchCheckpoint = {
+        id: run.runId,
+        startedAt: run.startedAt,
+        planned: run.planned,
+        sent: run.sent,
+        delaySec: Math.round(run.delayMs / 1000),
+        pendingIds: pendingIds.slice()
+      };
+      persistNow();
+    }
     persistBatchRun(run, false, null);
     ui.liveNameEdited = false;
     setBusy(true);

@@ -91,6 +91,7 @@
       var noopSend = params.get('sendmode') === 'noop';
       window.__mtinboxSendClicks = 0;
       window.__mtinboxEnterKeys = 0;
+      window.__mtinboxBeforeInputLineBreaks = 0;
       function recordSent(rec) {
         sentLog.push(rec);
         try { sessionStorage.setItem('__mtinboxSentLog', JSON.stringify(sentLog)); } catch (e) {}
@@ -182,9 +183,32 @@
         addFiles(files);
       });
 
+      // Mimic Facebook's Lexical composer when sending: real line-break nodes
+      // (<br>, block paragraphs) stay as new lines, but literal "\n" characters
+      // left inside a text node get collapsed to a space (the bug where line
+      // breaks show in the composer but arrive on one line).
+      function composerSendText() {
+        var out = '';
+        function boundary() { if (out && !/\n$/.test(out)) out += '\n'; }
+        function walk(node) {
+          if (node.nodeType === 3) {
+            out += (node.nodeValue || '').replace(/\u200b/g, '').replace(/\r\n?/g, '\n').replace(/\n/g, ' ');
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          if (node.tagName === 'BR') { out += '\n'; return; }
+          var block = node.tagName === 'DIV' || node.tagName === 'P' || node.tagName === 'LI';
+          if (block) boundary();
+          for (var ch = node.firstChild; ch; ch = ch.nextSibling) walk(ch);
+          if (block) boundary();
+        }
+        for (var c = composer.firstChild; c; c = c.nextSibling) walk(c);
+        return out.replace(/\n+$/, '');
+      }
+
       function send() {
         if (noopSend) return;
-        var text = composer.innerText.replace(/\u200b/g, '').trim();
+        var text = composerSendText().trim();
         var uploading = attachments.some(function (a) { return a.state === 'uploading'; });
         var ready = attachments.filter(function (a) { return a.state === 'ready'; });
         if (uploading || (!text && !ready.length)) return;
@@ -215,6 +239,31 @@
 
       composer.addEventListener('input', sync);
       sendBtn.addEventListener('click', function (e) { e.preventDefault(); window.__mtinboxSendClicks += 1; send(); });
+      // Mimic Lexical: beforeinput insertLineBreak inserts a real line-break
+      // node (<br>, not a raw "\n" inside a text node) and keeps the caret
+      // right after it so the next inserted line continues on the new line,
+      // including blank lines (two <br> in a row). A zero-width sentinel after
+      // the <br> keeps Chrome's caret after the trailing break (the same trick
+      // rich editors use). No plain Enter is involved.
+      composer.addEventListener('beforeinput', function (e) {
+        if (e.inputType === 'insertLineBreak') {
+          e.preventDefault();
+          window.__mtinboxBeforeInputLineBreaks += 1;
+          var sel = window.getSelection();
+          if (!sel || !sel.rangeCount) return;
+          var range = sel.getRangeAt(0);
+          if (!composer.contains(range.startContainer)) return;
+          var sentinel = document.createTextNode('\u200b');
+          composer.appendChild(sentinel);
+          var br = document.createElement('br');
+          composer.insertBefore(br, sentinel);
+          var rr = document.createRange();
+          rr.setStartBefore(sentinel);
+          rr.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(rr);
+        }
+      });
       composer.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && !e.shiftKey) { window.__mtinboxEnterKeys += 1; e.preventDefault(); send(); }
       });

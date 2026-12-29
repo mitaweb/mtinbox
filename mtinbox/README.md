@@ -7,7 +7,7 @@ Tiện ích Chrome (Manifest V3) hỗ trợ soạn tin nhanh trong hộp thư Me
 - Chạy trực tiếp trên trang inbox (`business.facebook.com`, `facebook.com`, `web.facebook.com`).
 - Hộp thoại **chỉ hiện khi bạn bấm biểu tượng mtinbox trên thanh công cụ trình duyệt**; bấm lần nữa để ẩn. Tab inbox mở từ trước khi cài/reload extension vẫn dùng được — extension tự chèn vào tab khi bạn bấm biểu tượng.
 - Bạn dán danh sách khách (mỗi dòng: `Tên | Link hội thoại | Ghi chú`), hoặc bấm **Quét hội thoại** để lấy khách đang có trong inbox, hoặc **Nhập file (.json)** đã xuất từ mtinbox.
-- Chọn mẫu tin, dùng `{full_name}` để chèn tên khách. Có thể **chèn tối đa 5 ảnh** (PNG/JPG/WEBP/GIF, ≤ 5 MB/ảnh) để gửi kèm tin nhắn.
+- Chọn mẫu tin, dùng `{full_name}` để chèn tên khách. Có thể **chèn tối đa 5 ảnh** (PNG/JPG/WEBP/GIF, ≤ 5 MB/ảnh) để gửi kèm tin nhắn. Mẫu tin nhiều dòng (xuống dòng bằng Enter) được chèn vào ô soạn bằng lệnh **xuống dòng thật** của trình soạn Facebook (giống Shift+Enter), không phải ký tự `\n` thô, nên tin gửi đi giữ đúng các dòng như trong ô soạn; extension kiểm tra lại số dòng ngay trước khi bấm Gửi.
 - Bấm **Điền & gửi**: extension điền nội dung (và đính kèm ảnh nếu có) vào ô chat của Facebook rồi bấm nút Gửi của trang **đúng một lần cho khách đang mở**. Với tin có ảnh, extension chỉ bấm Gửi khi **đủ số ảnh, không còn ảnh nào đang tải và nút Gửi của trang đang bật**; kiểm tra lại ngay sát lúc bấm. Thiếu ảnh hoặc ảnh chưa tải xong (quá ~9 giây) → **không gửi**, chỉ điền chữ (nếu có) và báo rõ.
 - Bấm **Chỉ điền vào ô chat** nếu bạn muốn tự kiểm tra rồi tự bấm Gửi/Enter.
 - Sau khi tin thật sự đi (ô chat trống, và với tin có ảnh là dãy ảnh đính kèm cũng biến mất), extension đánh dấu khách là “Đã gửi” và có thể tự mở hội thoại khách tiếp theo (nếu bạn bật tuỳ chọn). Với tin có ảnh, extension chỉ bấm Gửi **một lần**, không bấm Enter thay thế và không bấm lần hai để tránh gửi trùng.
@@ -86,8 +86,8 @@ Mục **Tự động gửi lần lượt** nằm trong tab **Soạn tin**, ngay 
 2. Chờ tới khi tên hội thoại đang mở khớp với tên khách (giữ ổn định ~0,5 giây) và có ô chat; tối đa ~14 giây.
 3. Yêu cầu ô chat đang **trống hoàn toàn** (không có chữ nháp, không có ảnh cũ) — nếu không, dừng ngay.
 4. Đính ảnh (nếu có) và chờ **đủ số ảnh + ảnh tải xong** (không còn progressbar, nút Gửi của trang bật, kiểm tra 2 lần liên tiếp; tối đa ~9 giây). Thiếu ảnh hoặc ảnh chưa xong → dừng, không điền chữ, không gửi.
-5. Điền nội dung mẫu, thay `{full_name}` bằng tên khách.
-6. Kiểm tra lại ngay trước lúc gửi: vẫn đúng tên hội thoại, ảnh vẫn đủ và sẵn sàng, chữ vẫn còn đúng, nút Gửi của trang đang bật.
+5. Điền nội dung mẫu, thay `{full_name}` bằng tên khách; mỗi dòng được chèn riêng bằng lệnh xuống dòng thật của trình soạn (giống Shift+Enter) để tin gửi đi giữ nguyên các dòng như trong ô soạn.
+6. Kiểm tra lại ngay trước lúc gửi: vẫn đúng tên hội thoại, ảnh vẫn đủ và sẵn sàng, chữ vẫn còn đúng (kể cả đủ số dòng), nút Gửi của trang đang bật.
 7. Bấm nút Gửi của trang **đúng một lần** (không dùng Enter, không bấm lần hai).
 8. Chờ xác nhận tin đã đi (ô chat trống và dãy ảnh đính kèm biến mất, giữ 2 lần kiểm tra liên tiếp; tối đa ~9 giây). Xong → đánh dấu khách “Đã gửi”.
 9. Nghỉ đúng số giây đã đặt (có đếm ngược, bấm **Dừng tự động** được bất cứ lúc nào) rồi sang khách kế tiếp.
@@ -98,15 +98,25 @@ Mục **Tự động gửi lần lượt** nằm trong tab **Soạn tin**, ngay 
 - Sau ~14 giây tên hội thoại đang mở vẫn không khớp tên khách (hoặc vừa chuyển sang tên khác ngay trước lúc gửi) → dừng để tránh gửi nhầm.
 - Ô chat của khách đang có sẵn nội dung hoặc ảnh.
 - Không đính kèm được ảnh / chỉ thấy thiếu ảnh / ảnh chưa tải xong sau ~9 giây.
-- Không điền được chữ, chữ trong ô chat không còn đúng mẫu, hoặc nút Gửi của trang chưa bật.
-- Đã bấm Gửi nhưng sau ~9 giây chưa xác nhận được tin đã đi: extension dừng, **không bấm lần hai, không bấm Enter**, giữ nguyên bản nháp để anh xem lại trong Facebook rồi tự xử lý.
+- Không điền được chữ, chữ trong ô chat không còn đúng mẫu (kể cả thiếu dòng), hoặc nút Gửi của trang chưa bật.
+- Đã bấm Gửi nhưng sau ~9 giây chưa xác nhận được tin đã đi: extension dừng, **không bấm lần hai, không bấm Enter**, giữ nguyên bản nháp để anh xem lại trong Facebook. Khách này được đánh dấu **“Lỗi”** (không còn “Chờ gửi”) để lần **Tiếp tục gửi** sau không bao giờ tự gửi lại; anh kiểm tra trong Facebook, nếu tin đã đi thì bấm biểu tượng trạng thái để chuyển sang “Đã gửi”.
 - Bấm **Dừng tự động** giữa chừng: nếu chưa bấm Gửi cho khách hiện tại thì dừng ngay (bản nháp đang điền dở, nếu có, được giữ lại để anh xem/xóa); nếu đã bấm Gửi rồi thì chờ xác nhận rồi mới dừng.
+
+**Lưu tiến độ & tiếp tục gửi**
+
+- Tiến độ lượt gửi được lưu tự động sau mỗi khách (vào `chrome.storage.local`, nên vẫn còn khi bấm **Dừng tự động**, khi gặp lỗi, khi tải lại trang, đóng tab hoặc tắt/mở trình duyệt).
+- Khi dừng giữa chừng, mục “Tự động gửi lần lượt” hiện: *“Lượt trước đã gửi X/Y khách, còn N khách trong lượt”*, nút chính đổi thành **Tiếp tục gửi N khách** và có thêm nút **Bắt đầu lượt mới**.
+- Bấm **Tiếp tục gửi N khách** → xác nhận: extension chỉ gửi nốt đúng N khách còn lại của lượt đã lưu, theo thứ tự cũ, **không gửi lại khách đã xong**. Anh có thể sửa mẫu tin / ảnh trước khi bấm tiếp — nội dung mới sẽ được dùng cho các khách còn lại (ví dụ sửa mẫu nhiều dòng rồi tiếp tục).
+- **Bắt đầu lượt mới** bỏ tiến độ đã lưu và lập lượt mới theo số khách “Chờ gửi” hiện có + “Tối đa mỗi lượt” (nút **Tiếp tục gửi** giữ nguyên kế hoạch cũ nên không bị giới hạn lại bởi “Tối đa mỗi lượt”).
+- Lượt đã xong kế hoạch (gửi hết N khách) thì tiến độ đã lưu tự xóa; khách “Chờ gửi” còn lại (ngoài lượt) vẫn có thể bắt đầu lượt mới.
+- Khách gặp lỗi **trước khi bấm Gửi** (ví dụ ô chat có sẵn nội dung, thiếu ảnh, sai tên hội thoại) vẫn ở trạng thái “Chờ gửi” và nằm trong phần còn lại — sau khi anh xử lý xong (xóa ô chat, kiểm tra ảnh…) bấm **Tiếp tục gửi** sẽ thử lại khách đó. Khách đã bấm Gửi nhưng chưa xác nhận được thì bị đánh dấu “Lỗi” và **không** bị tự gửi lại.
+- Tải lại trang giữa lúc đang chạy: lượt tự động **không tự chạy tiếp** (trừ bước extension tự chuyển sang link hội thoại của khách kế tiếp), tiến độ còn lại vẫn được lưu và panel báo bấm **Tiếp tục gửi** để làm nốt.
 
 **Lưu ý khi chạy**
 
 - Trong lúc tự động gửi, các ô mẫu tin / ảnh / danh sách khách / trạng thái / nút “Điền & gửi” đều bị khoá để không thay đổi giữa chừng; anh vẫn xem được các tab, ẩn panel và bấm **Dừng tự động**.
-- Giữ tab inbox luôn mở và không tự bấm sang hội thoại khác trong lúc chạy. Tải lại trang giữa lúc đang chạy sẽ hủy lượt tự động (trừ bước tự chuyển sang link hội thoại của khách kế tiếp).
-- Khi xong: báo “Đã gửi tự động xong N khách”; nếu còn khách chờ gửi thì bấm **Tự động gửi** lần nữa để gửi tiếp.
+- Giữ tab inbox luôn mở và không tự bấm sang hội thoại khác trong lúc chạy. Tải lại trang giữa lúc đang chạy sẽ hủy lượt tự động (trừ bước tự chuyển sang link hội thoại của khách kế tiếp) nhưng vẫn giữ tiến độ đã lưu để anh tiếp tục.
+- Khi xong: báo “Đã gửi tự động xong N khách”; nếu còn khách chờ gửi thì bấm **Tự động gửi** lần nữa (hoặc **Tiếp tục gửi** nếu đang có lượt dở) để gửi tiếp.
 - **Đã kiểm thử trên trang giả lập** (tự mở từng dòng Business Suite, đính 2 ảnh, điền tên từng khách, bấm Gửi đúng 1 lần/khách, dừng khi tiêu đề không khớp, dừng khi thiếu ảnh, dừng khi trang không phản hồi, dừng giữa lúc nghỉ, và khách có link tự chuyển trang rồi gửi tiếp). **Chưa chạy thử gửi tự động trên inbox thật** để tránh gửi nhầm/gửi trùng vào khách thật. Anh nên thử với **1–2 khách** trước (đặt “Tối đa mỗi lượt” = 1 hoặc 2), để thời gian nghỉ thoải mái (≥ 6–10 giây), rồi tăng dần.
 - Facebook có thể giới hạn tần suất hoặc chặn gửi (hội thoại quá 24h, khách chặn page, nội dung bị đánh dấu spam…). Nếu trang không gửi được, extension sẽ dừng ở khách đó; anh xử lý tay rồi chạy tiếp. Không nên đặt thời gian nghỉ quá ngắn hoặc gửi số lượng quá lớn trong thời gian ngắn.
 
@@ -122,5 +132,5 @@ Lê Văn C
 
 - `{full_name}` lấy từ ô “Tên khách đang mở” (extension tự nhận diện tên hội thoại; bạn có thể sửa tay).
 - Nếu không nhận diện được ô chat/nút gửi (Facebook đổi giao diện), extension sẽ báo và đã sao chép sẵn nội dung để bạn dán thủ công.
-- Dữ liệu (danh sách khách, mẫu tin, trạng thái, ảnh đính kèm) lưu cục bộ trong `chrome.storage.local` của trình duyệt (`mtinbox_state_v1`, ảnh ở `mtinbox_attachments_v1`). Tiến độ một lượt tự động đang chạy (khi chuyển sang link hội thoại khách kế) lưu tạm trong `sessionStorage` của tab (`mtinbox_batch_v1`) và tự xóa khi xong/dừng. Muốn chuyển sang máy khác hoặc sao lưu dài hạn, dùng **Xuất file (.json)**.
+- Dữ liệu (danh sách khách, mẫu tin, trạng thái, ảnh đính kèm) và tiến độ lượt tự động gửi đang dở lưu cục bộ trong `chrome.storage.local` của trình duyệt (`mtinbox_state_v1`, ảnh ở `mtinbox_attachments_v1`). Riêng bước tự chuyển sang link hội thoại khách kế tiếp dùng thêm `sessionStorage` của tab (`mtinbox_batch_v1`), tự xóa khi xong/dừng. “Xóa toàn bộ” danh sách khách hoặc “Đưa khách Đã gửi về Chờ gửi” sẽ xóa tiến độ lượt đã lưu. Muốn chuyển sang máy khác hoặc sao lưu dài hạn, dùng **Xuất file (.json)** (file .json không chứa tiến độ lượt đang dở).
 - Tuân thủ chính sách nhắn tin của nền tảng; chỉ nhắn khách đã cho phép/đủ điều kiện theo quy định của Meta.

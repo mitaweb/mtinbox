@@ -16,7 +16,7 @@ mtinbox/                 Tiện ích Chrome (MV3) — thư mục để Load unpa
   README.md              Hướng dẫn sử dụng chi tiết (tiếng Việt)
 tests/
   core.test.cjs          Unit test (16 test)
-  run-test.mjs           E2E trên trang mock qua Chrome/Edge headless + CDP (40 check)
+  run-test.mjs           E2E trên trang mock qua Chrome/Edge headless + CDP (42 check)
   run-scan-test.mjs      Test extension thật (Load unpacked) trên mock Business Suite (8 check)
   mock/                  Trang inbox & danh sách hội thoại giả lập
 ```
@@ -43,5 +43,6 @@ Các test dùng trang giả lập cục bộ, không đăng nhập và không g�
 
 ## Phiên bản
 
+- `0.6.1` — **Giữ xuống dòng khi gửi**: mẫu tin nhiều dòng được chèn vào ô soạn bằng lệnh xuống dòng thật của trình soạn (giống Shift+Enter, không dùng Enter gửi) thay vì ký tự `\n` thô, và được kiểm tra lại ngay trước khi bấm Gửi để tin đi giữ đúng các dòng như trong ô điền. **Lưu tiến độ & tiếp tục gửi**: lượt tự động gửi lưu tiến độ sau mỗi khách (kể cả khi Dừng, gặp lỗi, tải lại trang hay đóng tab); panel hiện “Lượt trước đã gửi X/Y, còn N khách”, nút **Tiếp tục gửi N khách** làm nốt đúng các khách còn lại (dùng mẫu tin/ảnh hiện tại, không gửi lại khách đã xong) và nút **Bắt đầu lượt mới**. Khách đã bấm Gửi nhưng chưa xác nhận được tin đã đi được đánh dấu “Lỗi” để không bị tự gửi lại khi tiếp tục.
 - `0.6.0` — **Tự động gửi lần lượt** trong tab Soạn tin: một lần bấm + xác nhận để tự mở từng khách “Chờ gửi” (theo dòng đã quét hoặc link hội thoại), kiểm tra đúng tên hội thoại + ô chat trống, đính ảnh và chờ ảnh tải xong, điền tin theo `{full_name}`, bấm Gửi đúng một lần/khách, chờ xác nhận, đánh dấu “Đã gửi”, nghỉ giữa các tin (mặc định 6 giây, tối thiểu 3) rồi sang khách kế. Có “Tối đa mỗi lượt” (mặc định 30, 0 = tất cả), nút **Dừng tự động**, khoá thao tác giữa chừng, và tự dừng kèm cảnh báo khi có bất thường (không thấy dòng, sai tên hội thoại, ô chat có sẵn nội dung, thiếu/ảnh chưa xong, không xác nhận được đã gửi — không bấm Gửi lần hai, không Enter).
 - `0.5.2` — “Điền & gửi” cho cả tin có ảnh: chờ đủ số ảnh + ảnh tải xong (progressbar “Đang tải” mất, nút Gửi của trang bật) + kiểm tra lại ngay trước khi bấm; chỉ bấm Gửi đúng một lần, không gửi trùng; thiếu ảnh/ảnh chưa xong thì không gửi.

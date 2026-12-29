@@ -765,14 +765,18 @@ try {
   assert.ok(stopElapsed < 2500, 'Stop during the pause must take effect quickly (took ' + stopElapsed + 'ms)');
   await sleep(4500);
   assert.equal(await ev(`window.__mtinboxSentLog.length`), 4, 'stopped batch must not send the next customer');
-  const stopState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.map(c => c.status), ev: sr.querySelector('#mt-event').textContent, start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', session: sessionStorage.getItem('mtinbox_batch_v1') }; })()`);
+  const stopState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.map(c => c.status), ev: sr.querySelector('#mt-event').textContent, start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', newBtn: !!sr.querySelector('[data-action="batch-new"]'), status: (sr.querySelector('#mt-batch-status') || {}).textContent || '', cp: s.batchCheckpoint, session: sessionStorage.getItem('mtinbox_batch_v1') }; })()`);
   assert.equal(stopState.statuses[3], 'sent');
   assert.equal(stopState.statuses[4], 'pending');
   assert.equal(stopState.statuses[5], 'pending');
   assert.match(stopState.ev, /Đã dừng tự động gửi.*Đã gửi 1 khách/);
-  assert.equal(stopState.start, 'Tự động gửi 2 khách');
+  assert.match(stopState.ev, /Còn 1 khách của lượt đã được lưu/);
+  assert.equal(stopState.start, 'Tiếp tục gửi 1 khách');
+  assert.equal(stopState.newBtn, true);
+  assert.match(stopState.status, /Lượt trước đã gửi 1\/2 khách, còn 1 khách/);
+  assert.ok(stopState.cp && Array.isArray(stopState.cp.pendingIds) && stopState.cp.pendingIds.length === 1, 'saved batch checkpoint has the remaining customer');
   assert.equal(stopState.session, null);
-  ok('Bấm “Dừng tự động” giữa lúc nghỉ: dừng ngay, không gửi tiếp khách kế (Hoàng Thị E vẫn chờ gửi)', Math.round(stopElapsed) + 'ms');
+  ok('Bấm “Dừng tự động” giữa lúc nghỉ: dừng ngay, không gửi tiếp khách kế, lưu tiến độ còn 1 khách và hiện “Tiếp tục gửi 1 khách”', Math.round(stopElapsed) + 'ms');
 
   // ---- 13. Chốt chống gửi nhầm: tiêu đề hội thoại không đổi sang khách kế ----
   await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
@@ -826,7 +830,8 @@ try {
   const partialBatch = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { ev: sr.querySelector('#mt-event').textContent, statuses: s.customers.map(c => c.status), ready: document.querySelectorAll('#attach-strip [role="listitem"][data-state="ready"]').length, text: document.getElementById('composer').innerText.trim(), sentLog: window.__mtinboxSentLog.length, clicks: window.__mtinboxSendClicks }; })()`);
   assert.match(partialBatch.ev, /Chỉ thấy 1\/2 ảnh trong ô chat của Trần Thị B/);
   assert.match(partialBatch.ev, /KHÔNG gửi/);
-  assert.match(partialBatch.ev, /Đã gửi 0\/3 khách/);
+  assert.match(partialBatch.ev, /Đã gửi 1\/3 khách/);
+  assert.match(partialBatch.ev, /Còn 2 khách của lượt đã được lưu/);
   assert.equal(partialBatch.statuses[0], 'sent');
   assert.equal(partialBatch.statuses[1], 'pending');
   assert.equal(partialBatch.ready, 1, 'only 1 of 2 images attached');
@@ -846,22 +851,26 @@ try {
   await setValue('#mt-batch-max', '1');
   await sleep(300);
   await ev(`window.confirm = () => true;`);
-  await clickAction('batch-start');
+  // Start a fresh run (ignore the saved remainder from the previous test) so max=1 applies.
+  await waitFor(`!!(${SR}).querySelector('[data-action="batch-new"]')`, 3000, 'new-batch button while a checkpoint is saved');
+  await clickAction('batch-new');
   await waitFor(`(() => { const sr = ${SR}; return /chưa xác nhận được tin đã đi/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 30000, 'unconfirmed batch send stops');
   await sleep(900);
-  const unconf = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { ev: sr.querySelector('#mt-event').textContent, statuses: s.customers.map(c => c.status), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, sentLog: window.__mtinboxSentLog.length, text: document.getElementById('composer').innerText.trim(), ready: document.querySelectorAll('#attach-strip [role="listitem"][data-state="ready"]').length, start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '' }; })()`);
+  const unconf = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { ev: sr.querySelector('#mt-event').textContent, statuses: s.customers.map(c => c.status), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, sentLog: window.__mtinboxSentLog.length, text: document.getElementById('composer').innerText.trim(), ready: document.querySelectorAll('#attach-strip [role="listitem"][data-state="ready"]').length, start: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', cp: s.batchCheckpoint }; })()`);
   assert.match(unconf.ev, /Em đã bấm Gửi cho Trần Thị B nhưng chưa xác nhận được tin đã đi/);
   assert.match(unconf.ev, /KHÔNG bấm lần hai để tránh gửi trùng/);
+  assert.match(unconf.ev, /đánh dấu “Lỗi”/);
   assert.match(unconf.ev, /Đã gửi 0\/1 khách/);
   assert.equal(unconf.statuses[0], 'sent');
-  assert.equal(unconf.statuses[1], 'pending');
+  assert.equal(unconf.statuses[1], 'error', 'unconfirmed send is marked Lỗi so Continue never auto-sends it again');
   assert.equal(unconf.clicks, 1, 'Send button clicked exactly once');
   assert.equal(unconf.enterKeys, 0, 'never falls back to Enter');
   assert.equal(unconf.sentLog, 0);
   assert.ok(unconf.text.includes('Chào Trần Thị B, kiểm tra nhầm nhé!'), 'draft stays in the composer for the human to inspect');
   assert.equal(unconf.ready, 2);
+  assert.equal(unconf.cp, null, 'no checkpoint remains for an unconfirmed send');
   assert.equal(unconf.start, 'Tự động gửi 1 khách');
-  ok('Đã bấm Gửi nhưng trang không phản hồi: chỉ bấm Gửi đúng 1 lần, không bấm Enter, không bấm lần hai, giữ nguyên “Chờ gửi” và tự dừng');
+  ok('Đã bấm Gửi nhưng trang không phản hồi: chỉ bấm Gửi đúng 1 lần, không bấm Enter, không bấm lần hai, đánh dấu “Lỗi” để không tự gửi lại và tự dừng');
 
   // ---- 16. Khách có link hội thoại: gửi A → tự chuyển trang sang B → tự gửi tiếp B ----
   await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
@@ -921,12 +930,16 @@ try {
   await waitFor(`document.readyState === 'complete' && !window.__mtinboxReloadMarker && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready after reload mid-batch');
   await waitFor(READY, 6000, 'panel ready after reload mid-batch');
   await sleep(600);
-  const reloadState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.slice(0, 4).map(c => c.status), ev: sr.querySelector('#mt-event').textContent, stop: !!sr.querySelector('[data-action="batch-stop"]'), start: !!(sr.querySelector('[data-action="batch-start"]') || {}).disabled === false, templateDisabled: sr.querySelector('#mt-template').disabled, session: sessionStorage.getItem('mtinbox_batch_v1'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, log: window.__mtinboxSentLog.length }; })()`);
+  const reloadState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { statuses: s.customers.slice(0, 4).map(c => c.status), ev: sr.querySelector('#mt-event').textContent, stop: !!sr.querySelector('[data-action="batch-stop"]'), start: !!(sr.querySelector('[data-action="batch-start"]') || {}).disabled === false, startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', status: (sr.querySelector('#mt-batch-status') || {}).textContent || '', cp: s.batchCheckpoint, templateDisabled: sr.querySelector('#mt-template').disabled, session: sessionStorage.getItem('mtinbox_batch_v1'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, log: window.__mtinboxSentLog.length }; })()`);
   assert.equal(reloadState.statuses.join(','), 'sent,pending,pending,pending');
   assert.match(reloadState.ev, /Lượt tự động gửi trước đã bị dừng/);
   assert.match(reloadState.ev, /Chờ gửi/);
+  assert.match(reloadState.ev, /Tiến độ đã được lưu: còn 2 khách/);
   assert.equal(reloadState.stop, false);
   assert.equal(reloadState.start, true);
+  assert.equal(reloadState.startLabel, 'Tiếp tục gửi 2 khách');
+  assert.match(reloadState.status, /Lượt trước đã gửi 1\/3 khách, còn 2 khách/);
+  assert.ok(reloadState.cp && reloadState.cp.pendingIds.length === 2, 'checkpoint survives the manual reload');
   assert.equal(reloadState.templateDisabled, false);
   assert.equal(reloadState.session, null);
   assert.equal(reloadState.clicks, 0);
@@ -934,7 +947,60 @@ try {
   await sleep(4000);
   assert.equal(await ev(`window.__mtinboxSentLog.length`), 1, 'no extra send after a manual reload');
   assert.equal(await ev(`JSON.parse(localStorage.getItem('mtinbox_test_chrome_storage')).mtinbox_state_v1.customers.slice(0, 4).map(c => c.status).join(',')`), 'sent,pending,pending,pending');
-  ok('Tải lại trang giữa lúc tự động gửi: lượt gửi bị hủy (báo rõ trong panel), KHÔNG tự chạy tiếp và không gửi thêm sau khi tải lại');
+  ok('Tải lại trang giữa lúc tự động gửi: lượt gửi bị hủy (báo rõ trong panel), KHÔNG tự chạy tiếp, không gửi thêm và lưu tiến độ còn 2 khách');
+
+  // ---- 18. Tiếp tục sau khi tải lại trang + sửa mẫu nhiều dòng → gửi nốt 2 khách, giữ xuống dòng ----
+  assert.equal(await ev(`(() => { const sr = ${SR}; return (sr.querySelector('[data-action="batch-start"]') || {}).textContent || ''; })()`), 'Tiếp tục gửi 2 khách');
+  const multiTpl = 'Chào {full_name},\nDòng 2: ưu đãi tháng này.\n\nDòng 4: cảm ơn anh/chị!';
+  await setValue('#mt-template', multiTpl);
+  await setValue('#mt-batch-delay', '3');
+  await sleep(350);
+  await ev(`window.confirm = () => true;`);
+  const tResume = Date.now();
+  await clickAction('batch-start');
+  await waitFor(`(() => { const sr = ${SR}; return window.__mtinboxSentLog.length === 3 && /Đã gửi tự động xong 3 khách/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 40000, 'resumed batch sends the remaining 2 customers');
+  const resumeState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => ({ text: x.text, thread: x.thread })), statuses: s.customers.slice(0, 4).map(c => c.status), ev: sr.querySelector('#mt-event').textContent, startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', cp: s.batchCheckpoint, session: sessionStorage.getItem('mtinbox_batch_v1'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, lineBreaks: window.__mtinboxBeforeInputLineBreaks, composer: document.getElementById('composer').innerText.trim() }; })()`);
+  assert.deepEqual(resumeState.log, [
+    { text: 'Chào Nguyễn Văn A, thử tải lại nhé!', thread: '1' },
+    { text: 'Chào Trần Thị B,\nDòng 2: ưu đãi tháng này.\n\nDòng 4: cảm ơn anh/chị!', thread: '2' },
+    { text: 'Chào Lê Văn C,\nDòng 2: ưu đãi tháng này.\n\nDòng 4: cảm ơn anh/chị!', thread: '3' }
+  ]);
+  assert.equal(resumeState.statuses.join(','), 'sent,sent,sent,pending');
+  assert.match(resumeState.ev, /Đã gửi tự động xong 3 khách/);
+  assert.match(resumeState.ev, /Còn 9 khách chờ gửi/);
+  assert.equal(resumeState.cp, null, 'checkpoint cleared after finishing the planned run');
+  assert.equal(resumeState.session, null);
+  assert.equal(resumeState.clicks, 2, 'only B and C clicked Send after resuming; A is not resent');
+  assert.equal(resumeState.enterKeys, 0);
+  assert.ok(resumeState.lineBreaks >= 6, 'line breaks inserted via beforeinput insertLineBreak (3 per multi-line message incl. blank line), got ' + resumeState.lineBreaks);
+  assert.equal(resumeState.composer, '');
+  assert.equal(resumeState.startLabel, 'Tự động gửi 3 khách');
+  ok('Tiếp tục sau khi tải lại: sửa mẫu thành 4 dòng (có 1 dòng trống) rồi bấm “Tiếp tục gửi 2 khách” → gửi nốt B, C đúng thứ tự, không gửi lại A, xuống dòng + dòng trống được giữ nguyên trong tin đã gửi', Math.round(Date.now() - tResume) + 'ms');
+
+  // ---- 19. Tin nhiều dòng với “Điền & gửi”: giữ đúng xuống dòng, không dùng Enter gửi ----
+  await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
+  await send('Page.navigate', { url: urlA });
+  await waitFor(`document.readyState === 'complete' && !!document.getElementById('mtinbox-host') && typeof window.__mtinboxTestToggle === 'function'`, 9000, 'content script ready for multiline test');
+  await ev(`window.__mtinboxTestToggle()`);
+  await waitFor(READY, 6000, 'panel ready for multiline test');
+  await waitFor(`${LIVE_NAME} === 'Nguyễn Văn A'`, 5000, 'live name for multiline test');
+  await click('button[data-tab="customers"]');
+  await setValue('#mt-bulk-input', `Nguyễn Văn A | ${urlA}`);
+  await clickAction('add-bulk');
+  await waitFor(`(() => { const sr = ${SR}; return sr.querySelectorAll('.mt-cust').length === 1; })()`, 4000, 'one URL customer for multiline test');
+  await click('button[data-tab="compose"]');
+  await setValue('#mt-template', 'Xin chào {full_name}!\nDòng hai có tiếng Việt: ưu đãi.\nDòng ba.');
+  await sleep(300);
+  await clickAction('fill-send');
+  await waitFor(`window.__mtinboxSentLog.length === 1 && (${STORAGE}).customers[0].status === 'sent' && document.getElementById('composer').innerText.trim() === ''`, 15000, 'multiline single send');
+  const multiSingle = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => x.text), lineBreaks: window.__mtinboxBeforeInputLineBreaks, enter: window.__mtinboxEnterKeys, clicks: window.__mtinboxSendClicks, statuses: s.customers.map(c => c.status), composer: document.getElementById('composer').innerText.trim(), startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '' }; })()`);
+  assert.deepEqual(multiSingle.log, ['Xin chào Nguyễn Văn A!\nDòng hai có tiếng Việt: ưu đãi.\nDòng ba.']);
+  assert.ok(multiSingle.lineBreaks >= 2, 'two line breaks via beforeinput insertLineBreak, got ' + multiSingle.lineBreaks);
+  assert.equal(multiSingle.enter, 0);
+  assert.equal(multiSingle.clicks, 1);
+  assert.equal(multiSingle.statuses[0], 'sent');
+  assert.equal(multiSingle.composer, '');
+  ok('“Điền & gửi” với mẫu nhiều dòng: tin gửi đi giữ đúng 3 dòng như ô soạn, dùng lệnh xuống dòng của trình soạn (không bấm Enter gửi), chỉ 1 lần bấm Gửi');
 
   console.log('\n' + passed + ' browser checks passed');
 } finally {
