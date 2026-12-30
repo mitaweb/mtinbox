@@ -1,9 +1,25 @@
 # mtinbox runner
 
+## Bản .exe cho Windows (khuyên dùng — không cần cài Node.js)
+
+Nhấp đôi **`dist\mtinbox.exe`** trong thư mục repo (hoặc chép riêng file .exe này đi đâu cũng được — extension mtinbox v0.6.2 đã nhúng sẵn bên trong, không cần thư mục `mtinbox/` hay Node.js):
+
+- Cửa sổ phần mềm có sẵn **toàn bộ cài đặt**: chạy ẩn (headless), nghỉ giữa mỗi tin, tối đa mỗi lượt, số lượt (0 = 24/7), giới hạn tin/ngày, giờ nghỉ, nghỉ giữa các lượt, nghỉ sau bất thường, thời gian chờ đăng nhập, trang inbox, trình duyệt, file backup cần nhập, dry-run.
+- Nút **“1. Đăng nhập && cài đặt (mở cửa sổ)”**: mở cửa sổ Chromium/Edge **riêng** (profile `%USERPROFILE%\.mtinbox-runner\profile`), tự mở panel mtinbox, **không gửi tin**. Anh/chị đăng nhập Facebook thủ công một lần (kể cả 2FA/CAPTCHA), quét khách/nhập backup/đặt mẫu tin + ảnh, rồi đóng cửa sổ.
+- Nút **“Chạy thử 2 khách”**: gửi thử tối đa 2 khách theo chế độ đang chọn (nên chạy thử và kiểm tra tin thật trong Facebook trước).
+- Nút **“Bắt đầu chạy”**: chạy theo đúng cài đặt trên cửa sổ; **“Dừng”** để dừng sau khách hiện tại (nếu đã bấm Gửi thì chờ xác nhận, tiến độ được lưu); **“Mở thư mục dữ liệu”** mở `%USERPROFILE%\.mtinbox-runner\` (profile, log, state, extension đã giải nén).
+- Cài đặt được lưu trong `%USERPROFILE%\.mtinbox-runner\app-settings.json`. File .exe vẫn dùng được tham số dòng lệnh như bản Node (`dist\mtinbox.exe --mode hidden --cycles 0 ...`).
+- **Không có ô nhập token/cookie Facebook** và sẽ không có: phần mềm chỉ điều khiển trình duyệt riêng đã đăng nhập thủ công qua giao diện Facebook, không gọi API nội bộ, không né phát hiện. Phiên đăng nhập được lưu trong profile riêng nên các lần chạy ẩn sau không cần đăng nhập lại (đến khi Facebook hết phiên).
+- Build lại từ mã nguồn: `node build/build-exe.mjs` (cần Windows có `csc.exe` của .NET Framework 4.x; mã nguồn trong `app/`). Test: `node tests/exe.test.mjs`.
+
+Phần dưới là bản Node.js (`runner/mtinbox-runner.mjs`) cho ai muốn chạy bằng dòng lệnh hoặc trên macOS/Linux; hành vi giống hệt bản .exe.
+
+---
+
 Phần mềm chạy **mtinbox** trong một **profile Chromium/Edge riêng** (không đụng trình duyệt hằng ngày của anh/chị), có thể chạy **ẩn** (`--mode hidden`, headless) để tự gửi các khách đang “Chờ gửi” theo lịch: giờ nghỉ, giới hạn tin/ngày, nghỉ giữa các lượt, tự dừng khi bất thường, lưu log + tiến độ.
 
 > **Quan trọng — đọc trước khi dùng**
-> - Runner **không né phát hiện, không giả lập dấu vân tay, không gọi API nội bộ Facebook, không đọc cookie, không vượt CAPTCHA/2FA**. Nó chỉ mở cửa sổ Chromium riêng, đăng nhập thủ công một lần, rồi bấm nút **Tự động gửi / Tiếp tục gửi** của extension mtinbox thay anh/chị.
+> - Runner **không nhận token/cookie Facebook, không né phát hiện, không giả lập dấu vân tay, không gọi API nội bộ Facebook, không đọc cookie, không vượt CAPTCHA/2FA**. Nó chỉ mở cửa sổ Chromium riêng, đăng nhập thủ công một lần, rồi bấm nút **Tự động gửi / Tiếp tục gửi** của extension mtinbox thay anh/chị. Không có chức năng dùng token để gửi tin; nếu cần gửi bằng API chính thức của Meta (Send API, cần quyền/app review và tuân thủ quy định 24h…) thì đó là tích hợp riêng, không phải phần mềm này.
 > - Mọi tin vẫn đi qua **chính nút Gửi của trang Facebook**, qua đúng các chốt an toàn của extension (đúng tên hội thoại, ô chat trống, ảnh đủ + tải xong, kiểm tra lại trước khi bấm, bấm Gửi đúng 1 lần, chờ xác nhận, không bấm Enter, không bấm lần hai).
 > - Gửi tự động số lượng lớn / ban đêm có thể **vi phạm chính sách nhắn tin của Meta** hoặc khiến fanpage bị **giới hạn tần suất / khóa tính năng nhắn tin**. Chỉ nhắn khách đã đồng ý/đủ điều kiện. Nên thử **1–2 khách** trước, để thời gian nghỉ **≥ 6–10 giây**, giới hạn ngày thấp.
 > - Chạy ẩn (headless) **chưa được kiểm thử trên Facebook thật** (chỉ test trên trang giả lập). Facebook có thể bắt đăng nhập lại / chặn headless / đổi giao diện; khi đó hãy dùng `--mode visible` (cửa sổ Chromium riêng, có thể thu nhỏ) hoặc tăng thời gian nghỉ. Không có gì đảm bảo “chạy ẩn” là không bị phát hiện.
@@ -116,6 +132,7 @@ Nếu muốn mỗi ngày runner tự thức dậy gửi tiếp khách mới (sau
 
 ```powershell
 node tests\runner.test.mjs
+node tests\exe.test.mjs      # sau khi build: node build\build-exe.mjs
 ```
 
 Test chạy runner thật ở chế độ **hidden** trên trang inbox giả lập (không cần/không gửi gì lên Facebook): nạp extension thật, nhập backup 2 khách qua panel, tự bấm gửi, tự chuyển trang sang khách 2, kiểm tra tin gửi giữ đúng xuống dòng + dòng trống, mỗi khách bấm Gửi đúng 1 lần, không bấm Enter, trạng thái “Đã gửi”, checkpoint được xóa, `runner-state.json` đúng, đóng trình duyệt thì runner thoát mã 0.

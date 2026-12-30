@@ -11,3 +11,7 @@ node_modules/
 .DS_Store
 Thumbs.db
 *.log
+
+# Build artifacts (dist/mtinbox.exe is committed for convenience)
+build/ext-bundle.json
+build/mtinbox.ico

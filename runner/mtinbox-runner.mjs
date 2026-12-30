@@ -1182,7 +1182,7 @@ async function main() {
           break;
         }
         if (res.quietStop) {
-          cyclesStarted += 1;
+          // Lượt bị ngắt vì giờ nghỉ chưa tính là đã xong: sau giờ nghỉ sẽ chạy tiếp.
           const remain = res.state && res.state.batchCheckpoint ? res.state.batchCheckpoint.pendingIds.length : 0;
           log('Đã dừng vì đến giờ nghỉ; còn ' + remain + ' khách trong lượt đã lưu. Sẽ tiếp tục sau giờ nghỉ.');
           continue;
