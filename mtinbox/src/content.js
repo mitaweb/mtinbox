@@ -388,7 +388,9 @@
           '<div class="mt-brand">',
             '<span class="mt-logo">mt</span>',
             '<div class="mt-brand-text">',
-              '<div class="mt-name">mtinbox</div>',
+              '<div class="mt-name">mtinbox' + (function () {
+                try { return ' <span class="mt-ver" title="Phiên bản extension đang chạy">v' + esc(chrome.runtime.getManifest().version) + '</span>'; } catch (e) { return ''; }
+              })() + '</div>',
               '<div class="mt-live" id="mt-live-line">Đang mở: —</div>',
             '</div>',
           '</div>',
@@ -3359,50 +3361,48 @@
     return composerBreakIncreased(el, before, beforeText);
   }
 
-  // Insert one real line break. On Facebook's Lexical editor, a synthetic
-  // `beforeinput` with inputType=insertLineBreak is the same path as
-  // Shift+Enter and creates a proper line-break node; `execCommand('insertText',
-  // 'a\nb')` or `execCommand('insertLineBreak')` would only leave a literal
-  // "\n" in a text node that Facebook flattens when sending. Never sends a plain
-  // Enter (which could trigger the page's Send shortcut).
+  function dispatchShiftEnter(composer, type) {
+    var ev = new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true,
+      bubbles: true, cancelable: true, composed: true, view: window
+    });
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: function () { return 13; } });
+      Object.defineProperty(ev, 'which', { get: function () { return 13; } });
+    } catch (e) {}
+    composer.dispatchEvent(ev);
+  }
+
+  // Insert EXACTLY one real line break, verified by the DOM (never by whether
+  // an event was preventDefault'ed — Lexical calls preventDefault() even when
+  // the insertLineBreak command has no handler, which silently swallows it).
+  //   1. Shift+Enter keydown → Lexical KEY_ENTER_COMMAND, closest to a human
+  //      pressing Shift+Enter (NEVER plain Enter, which may send the message).
+  //   2. beforeinput insertLineBreak → Lexical INSERT_LINE_BREAK_COMMAND.
+  //   3. execCommand insertParagraph / insertLineBreak (plain contenteditable).
+  // Every step waits for a real break in the DOM before trying the next one, so
+  // two strategies can never add two breaks. fillComposer then checks the whole
+  // message again (line count + NO raw "\n" left in text nodes).
   async function insertComposerLineBreak(composer) {
     var before = composerBreakCount(composer);
     var beforeText = String(composer.innerText || '');
-    var handled = false;
+    try { dispatchShiftEnter(composer, 'keydown'); } catch (e) {}
+    var ok = await waitComposerBreak(composer, before, beforeText, 420);
+    try { dispatchShiftEnter(composer, 'keyup'); } catch (e) {}
+    if (ok) return true;
     try {
-      var be = new InputEvent('beforeinput', {
+      composer.dispatchEvent(new InputEvent('beforeinput', {
         inputType: 'insertLineBreak',
         bubbles: true,
         cancelable: true,
         composed: true
-      });
-      var notPrevented = composer.dispatchEvent(be);
-      handled = !notPrevented || be.defaultPrevented;
+      }));
     } catch (e) {}
-    if (handled) {
-      // The editor accepted the command (Lexical does preventDefault); give it
-      // time to update the DOM. Don't issue a second command (would add two).
-      return waitComposerBreak(composer, before, beforeText, 900);
-    }
-    if (await waitComposerBreak(composer, before, beforeText, 80)) return true;
-    // Some editor versions listen to keydown Shift+Enter instead.
-    try {
-      var base = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true, bubbles: true, cancelable: true, composed: true, view: window };
-      ['keydown', 'keyup'].forEach(function (type) {
-        var ev = new KeyboardEvent(type, base);
-        try {
-          Object.defineProperty(ev, 'keyCode', { get: function () { return 13; } });
-          Object.defineProperty(ev, 'which', { get: function () { return 13; } });
-        } catch (e) {}
-        composer.dispatchEvent(ev);
-      });
-    } catch (e) {}
-    if (await waitComposerBreak(composer, before, beforeText, 220)) return true;
-    // Plain contenteditable fallback (not Lexical): native line-break command.
-    try { document.execCommand('insertLineBreak'); } catch (e) {}
-    if (await waitComposerBreak(composer, before, beforeText, 180)) return true;
+    if (await waitComposerBreak(composer, before, beforeText, 420)) return true;
     try { document.execCommand('insertParagraph'); } catch (e) {}
-    return waitComposerBreak(composer, before, beforeText, 180);
+    if (await waitComposerBreak(composer, before, beforeText, 260)) return true;
+    try { document.execCommand('insertLineBreak'); } catch (e) {}
+    return waitComposerBreak(composer, before, beforeText, 220);
   }
 
   function isComposerEmpty(el) {

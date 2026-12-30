@@ -167,6 +167,15 @@
   line-height: 1.2;
 }
 
+.mt-ver {
+  margin-left: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--mt-muted);
+  vertical-align: 1px;
+}
+
 .mt-live {
   margin-top: 2px;
   font-size: 11.5px;

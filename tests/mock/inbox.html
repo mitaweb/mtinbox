@@ -239,32 +239,41 @@
 
       composer.addEventListener('input', sync);
       sendBtn.addEventListener('click', function (e) { e.preventDefault(); window.__mtinboxSendClicks += 1; send(); });
-      // Mimic Lexical: beforeinput insertLineBreak inserts a real line-break
-      // node (<br>, not a raw "\n" inside a text node) and keeps the caret
-      // right after it so the next inserted line continues on the new line,
-      // including blank lines (two <br> in a row). A zero-width sentinel after
-      // the <br> keeps Chrome's caret after the trailing break (the same trick
-      // rich editors use). No plain Enter is involved.
+      // Mimic Lexical: Shift+Enter / beforeinput insertLineBreak insert a real
+      // line-break node (<br>, not a raw "\n" inside a text node) and keep the
+      // caret right after it so the next inserted line continues on the new
+      // line, including blank lines (two <br> in a row). A zero-width sentinel
+      // after the <br> keeps Chrome's caret after the trailing break (the same
+      // trick rich editors use). No plain Enter is involved.
+      function insertMockLineBreak() {
+        var sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return;
+        var range = sel.getRangeAt(0);
+        if (!composer.contains(range.startContainer)) return;
+        var sentinel = document.createTextNode('\u200b');
+        composer.appendChild(sentinel);
+        var br = document.createElement('br');
+        composer.insertBefore(br, sentinel);
+        var rr = document.createRange();
+        rr.setStartBefore(sentinel);
+        rr.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(rr);
+      }
       composer.addEventListener('beforeinput', function (e) {
         if (e.inputType === 'insertLineBreak') {
           e.preventDefault();
           window.__mtinboxBeforeInputLineBreaks += 1;
-          var sel = window.getSelection();
-          if (!sel || !sel.rangeCount) return;
-          var range = sel.getRangeAt(0);
-          if (!composer.contains(range.startContainer)) return;
-          var sentinel = document.createTextNode('\u200b');
-          composer.appendChild(sentinel);
-          var br = document.createElement('br');
-          composer.insertBefore(br, sentinel);
-          var rr = document.createRange();
-          rr.setStartBefore(sentinel);
-          rr.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(rr);
+          insertMockLineBreak();
         }
       });
       composer.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && e.shiftKey) {
+          e.preventDefault();
+          window.__mtinboxShiftEnterLineBreaks = (window.__mtinboxShiftEnterLineBreaks || 0) + 1;
+          insertMockLineBreak();
+          return;
+        }
         if (e.key === 'Enter' && !e.shiftKey) { window.__mtinboxEnterKeys += 1; e.preventDefault(); send(); }
       });
       sync();
@@ -377,6 +386,7 @@
         runtime: {
           id: 'mtinbox-test-extension',
           getURL: function (p) { return '/mtinbox/' + p; },
+          getManifest: function () { return { version: '0.6.2' }; },
           onMessage: {
             addListener: function (fn) { messageListeners.push(fn); }
           }

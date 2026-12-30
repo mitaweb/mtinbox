@@ -39,6 +39,15 @@ chrome.action.onClicked.addListener(function (tab) {
   mtInboxShowOrTogglePanel(tab);
 });
 
+// The runner helper page (runner-wake.html) pings the worker only to wake it
+// when Chrome has unloaded the service worker while the browser stays open.
+chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+  if (msg && msg.type === 'MTINBOX_RUNNER_WAKE') {
+    if (sendResponse) sendResponse({ ok: true });
+  }
+  return false;
+});
+
 // Helper used by the automated browser test to invoke the exact same code
 // path as a toolbar icon click on the active tab.
 globalThis.mtInboxActionClick = async function (tabId) {

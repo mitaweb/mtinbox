@@ -959,7 +959,7 @@ try {
   const tResume = Date.now();
   await clickAction('batch-start');
   await waitFor(`(() => { const sr = ${SR}; return window.__mtinboxSentLog.length === 3 && /Đã gửi tự động xong 3 khách/.test(sr.querySelector('#mt-event').textContent) && !sr.querySelector('[data-action="batch-stop"]'); })()`, 40000, 'resumed batch sends the remaining 2 customers');
-  const resumeState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => ({ text: x.text, thread: x.thread })), statuses: s.customers.slice(0, 4).map(c => c.status), ev: sr.querySelector('#mt-event').textContent, startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', cp: s.batchCheckpoint, session: sessionStorage.getItem('mtinbox_batch_v1'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, lineBreaks: window.__mtinboxBeforeInputLineBreaks, composer: document.getElementById('composer').innerText.trim() }; })()`);
+  const resumeState = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => ({ text: x.text, thread: x.thread })), statuses: s.customers.slice(0, 4).map(c => c.status), ev: sr.querySelector('#mt-event').textContent, startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', cp: s.batchCheckpoint, session: sessionStorage.getItem('mtinbox_batch_v1'), clicks: window.__mtinboxSendClicks, enterKeys: window.__mtinboxEnterKeys, shiftBreaks: window.__mtinboxShiftEnterLineBreaks || 0, lineBreaks: window.__mtinboxBeforeInputLineBreaks, composer: document.getElementById('composer').innerText.trim() }; })()`);
   assert.deepEqual(resumeState.log, [
     { text: 'Chào Nguyễn Văn A, thử tải lại nhé!', thread: '1' },
     { text: 'Chào Trần Thị B,\nDòng 2: ưu đãi tháng này.\n\nDòng 4: cảm ơn anh/chị!', thread: '2' },
@@ -972,10 +972,10 @@ try {
   assert.equal(resumeState.session, null);
   assert.equal(resumeState.clicks, 2, 'only B and C clicked Send after resuming; A is not resent');
   assert.equal(resumeState.enterKeys, 0);
-  assert.ok(resumeState.lineBreaks >= 6, 'line breaks inserted via beforeinput insertLineBreak (3 per multi-line message incl. blank line), got ' + resumeState.lineBreaks);
+  assert.ok(resumeState.shiftBreaks >= 6, 'line breaks inserted via Shift+Enter keydown (3 per multi-line message incl. blank line), got ' + resumeState.shiftBreaks);
   assert.equal(resumeState.composer, '');
   assert.equal(resumeState.startLabel, 'Tự động gửi 3 khách');
-  ok('Tiếp tục sau khi tải lại: sửa mẫu thành 4 dòng (có 1 dòng trống) rồi bấm “Tiếp tục gửi 2 khách” → gửi nốt B, C đúng thứ tự, không gửi lại A, xuống dòng + dòng trống được giữ nguyên trong tin đã gửi', Math.round(Date.now() - tResume) + 'ms');
+  ok('Tiếp tục sau khi tải lại: sửa mẫu thành 4 dòng (có 1 dòng trống) rồi bấm “Tiếp tục gửi 2 khách” → gửi nốt B, C đúng thứ tự, không gửi lại A, xuống dòng bằng Shift+Enter + dòng trống được giữ nguyên trong tin đã gửi', Math.round(Date.now() - tResume) + 'ms');
 
   // ---- 19. Tin nhiều dòng với “Điền & gửi”: giữ đúng xuống dòng, không dùng Enter gửi ----
   await ev(`localStorage.removeItem('mtinbox_test_chrome_storage'); sessionStorage.removeItem('__mtinboxSentLog'); sessionStorage.removeItem('mtinbox_batch_v1');`);
@@ -993,14 +993,15 @@ try {
   await sleep(300);
   await clickAction('fill-send');
   await waitFor(`window.__mtinboxSentLog.length === 1 && (${STORAGE}).customers[0].status === 'sent' && document.getElementById('composer').innerText.trim() === ''`, 15000, 'multiline single send');
-  const multiSingle = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => x.text), lineBreaks: window.__mtinboxBeforeInputLineBreaks, enter: window.__mtinboxEnterKeys, clicks: window.__mtinboxSendClicks, statuses: s.customers.map(c => c.status), composer: document.getElementById('composer').innerText.trim(), startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '' }; })()`);
+  const multiSingle = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => x.text), shiftBreaks: window.__mtinboxShiftEnterLineBreaks || 0, enter: window.__mtinboxEnterKeys, clicks: window.__mtinboxSendClicks, statuses: s.customers.map(c => c.status), composer: document.getElementById('composer').innerText.trim(), startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', ver: (sr.querySelector('.mt-ver') || {}).textContent || '' }; })()`);
   assert.deepEqual(multiSingle.log, ['Xin chào Nguyễn Văn A!\nDòng hai có tiếng Việt: ưu đãi.\nDòng ba.']);
-  assert.ok(multiSingle.lineBreaks >= 2, 'two line breaks via beforeinput insertLineBreak, got ' + multiSingle.lineBreaks);
+  assert.ok(multiSingle.shiftBreaks >= 2, 'two line breaks via Shift+Enter keydown, got ' + multiSingle.shiftBreaks);
+  assert.equal(multiSingle.ver, 'v0.6.2', 'panel shows the running extension version');
   assert.equal(multiSingle.enter, 0);
   assert.equal(multiSingle.clicks, 1);
   assert.equal(multiSingle.statuses[0], 'sent');
   assert.equal(multiSingle.composer, '');
-  ok('“Điền & gửi” với mẫu nhiều dòng: tin gửi đi giữ đúng 3 dòng như ô soạn, dùng lệnh xuống dòng của trình soạn (không bấm Enter gửi), chỉ 1 lần bấm Gửi');
+  ok('“Điền & gửi” với mẫu nhiều dòng: tin gửi đi giữ đúng 3 dòng như ô soạn, xuống dòng bằng Shift+Enter (không bấm Enter gửi), chỉ 1 lần bấm Gửi; panel hiện đúng phiên bản v0.6.2');
 
   console.log('\n' + passed + ' browser checks passed');
 } finally {
