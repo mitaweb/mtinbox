@@ -215,9 +215,9 @@ try {
   assert.equal(sent.clicks, 1, 'one page Send click on the current (last) thread');
   assert.equal(sent.enter, 0, 'never presses plain Enter to send');
   ok('Tin gửi đi đúng thứ tự A → B (tự chuyển trang), giữ đúng 4 dòng + dòng trống, mỗi khách bấm Gửi đúng 1 lần, không bấm Enter');
-  assert.equal(sent.version, 'v0.6.2', 'panel shows extension version ' + sent.version);
+  assert.equal(sent.version, 'v0.7.0', 'panel shows extension version ' + sent.version);
   assert.ok(sent.shiftBreaks >= 3, 'line breaks via Shift+Enter keydown on the last thread (3 breaks incl. blank line), got ' + sent.shiftBreaks);
-  ok('Panel hiện phiên bản extension v0.6.2; xuống dòng bằng Shift+Enter (' + sent.shiftBreaks + ' lần ở hội thoại cuối)');
+  ok('Panel hiện phiên bản extension v0.7.0; xuống dòng bằng Shift+Enter (' + sent.shiftBreaks + ' lần ở hội thoại cuối)');
 
   workerCdp = await openWorker();
   const extState = await workerCdp.ev(`chrome.storage.local.get('mtinbox_state_v1').then(r => { const s = r.mtinbox_state_v1 || {}; return { statuses: (s.customers || []).map(c => c.status), checkpoint: s.batchCheckpoint || null, names: (s.customers || []).map(c => c.name) }; })`);

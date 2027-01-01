@@ -15,6 +15,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace MtInbox
 {
@@ -48,6 +49,13 @@ namespace MtInbox
         public string LogFile = "";
         public string StateFile = "";
 
+        public string Token = "";
+        public string PageId = "";
+        public string Cookie = "";
+        public string GraphBase = "";
+        public bool ListPagesOnly = false;
+        public bool ListConversationsOnly = false;
+
         public static RunnerConfig CreateDefault()
         {
             RunnerConfig c = new RunnerConfig();
@@ -76,35 +84,24 @@ namespace MtInbox
     {
         public bool Host, Shadow, Panel, Open, Stop;
         public bool? StartDisabled;
+        public bool TokenStart, TokenStop;
+        public bool? TokenStartDisabled;
         public string Ready = "", Href = "", Title = "", StartLabel = "", Status = "", EventText = "", EventClass = "", Live = "", Version = "", Io = "", Toast = "";
+        public string TokenStartLabel = "", TokenStatus = "";
     }
 
     public class Checkpoint
     {
-        public int sent, planned;
-        public List<string> pendingIds = new List<string>();
+        public int sent, planned, pending;
     }
 
-    public class CustomerInfo
-    {
-        public string id = "", name = "", status = "pending", url = "";
-        public bool hasLoc;
-    }
-
+    /// <summary>Summary of the extension state (counted in the browser, so its size does not grow with the list).</summary>
     public class ExtState
     {
-        public string Template = "", ActiveId = "";
-        public bool PanelOpen;
-        public int BatchDelaySec, BatchMax;
+        public string ActiveName = "";
+        public int Sent, Pending, Error;
         public Checkpoint Checkpoint;
-        public List<CustomerInfo> Customers = new List<CustomerInfo>();
-
-        public int CountStatus(string status)
-        {
-            int n = 0;
-            foreach (CustomerInfo c in Customers) if (c.status == status) n++;
-            return n;
-        }
+        public Checkpoint TokenCheckpoint;
     }
 
     public class CycleResult
@@ -124,13 +121,14 @@ namespace MtInbox
 
     public class RunnerEngine
     {
-        public const string RunnerVersion = "0.6.2";
+        public const string RunnerVersion = "0.7.0";
 
         private readonly RunnerConfig cfg;
         private readonly Action<string> logSink;
         private readonly object logLock = new object();
         private RunnerState state;
         private volatile bool stopRequested;
+        private readonly ManualResetEvent stopSignal = new ManualResetEvent(false);
         private bool lockAcquired;
         private Process browser;
         private CdpClient pageCdp;
@@ -150,7 +148,20 @@ namespace MtInbox
             state = new RunnerState();
         }
 
-        public void RequestStop() { stopRequested = true; }
+        public void RequestStop() { stopRequested = true; stopSignal.Set(); }
+
+        // From the click on "start" until the cycle result is known, a stop must go
+        // through the panel's own Stop button and wait for the current customer.
+        // Outside that window nothing is being sent, so stopping can be immediate.
+        private volatile bool batchRunning;
+        private bool CanAbort() { return stopRequested && !batchRunning; }
+
+        private void Pause(int ms)
+        {
+            if (batchRunning) { Thread.Sleep(ms); return; }
+            if (stopSignal.WaitOne(ms)) throw new StopException();
+        }
+
         public bool IsStopRequested { get { return stopRequested; } }
         public RunnerConfig Config { get { return cfg; } }
 
@@ -326,6 +337,16 @@ namespace MtInbox
                 if (!File.Exists(c.Browser)) throw new Exception("Không thấy trình duyệt tại: " + c.Browser);
                 return c.Browser;
             }
+            List<string> list = BrowserCandidates();
+            foreach (string p in list)
+            {
+                if (File.Exists(p)) return p;
+            }
+            throw new Exception("Không tìm thấy Chromium/Edge/Chrome. Chọn đường dẫn trình duyệt hoặc đặt biến môi trường CHROME_PATH.");
+        }
+
+        private static List<string> BrowserCandidates()
+        {
             List<string> list = new List<string>();
             string env = Environment.GetEnvironmentVariable("CHROME_PATH");
             if (!string.IsNullOrEmpty(env)) list.Add(env);
@@ -353,11 +374,92 @@ namespace MtInbox
                 list.Add("/usr/bin/google-chrome");
                 list.Add("/usr/bin/microsoft-edge");
             }
-            foreach (string p in list)
+            return list;
+        }
+
+        private static readonly string[] ChromiumExes = { "chrome.exe", "chromium.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "browser.exe" };
+
+        public static bool IsChromiumBrowser(string path)
+        {
+            string file = "";
+            try { file = Path.GetFileName(path ?? ""); } catch { }
+            return Array.IndexOf(ChromiumExes, file.ToLowerInvariant()) >= 0;
+        }
+
+        public static string BrowserName(string path)
+        {
+            try
             {
-                if (File.Exists(p)) return p;
+                string n = (FileVersionInfo.GetVersionInfo(path).ProductName ?? "").Trim();
+                if (n != "") return n;
             }
-            throw new Exception("Không tìm thấy Chromium/Edge/Chrome. Chọn đường dẫn trình duyệt hoặc đặt biến môi trường CHROME_PATH.");
+            catch { }
+            return Path.GetFileNameWithoutExtension(path);
+        }
+
+        /// <summary>Chromium-based browsers installed on this computer (known folders + Windows' browser list).</summary>
+        public static List<string> InstalledBrowsers()
+        {
+            List<string> all = BrowserCandidates();
+            string[] roots = {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            };
+            foreach (string root in roots)
+            {
+                if (string.IsNullOrEmpty(root)) continue;
+                foreach (string rel in new string[] { @"Google\Chrome\Application\chrome.exe", @"CocCoc\Browser\Application\browser.exe", @"BraveSoftware\Brave-Browser\Application\brave.exe", @"Vivaldi\Application\vivaldi.exe" })
+                    all.Add(Path.Combine(root, rel));
+            }
+            foreach (RegistryKey hive in new RegistryKey[] { Registry.LocalMachine, Registry.CurrentUser })
+            {
+                try
+                {
+                    using (RegistryKey list = hive.OpenSubKey(@"SOFTWARE\Clients\StartMenuInternet"))
+                    {
+                        if (list == null) continue;
+                        foreach (string name in list.GetSubKeyNames())
+                            using (RegistryKey cmd = list.OpenSubKey(name + @"\shell\open\command"))
+                            {
+                                string v = cmd != null ? Convert.ToString(cmd.GetValue("")) : "";
+                                Match m = Regex.Match(v ?? "", "^\\s*\"?(.+?\\.exe)", RegexOptions.IgnoreCase);
+                                if (m.Success) all.Add(m.Groups[1].Value);
+                            }
+                    }
+                }
+                catch { }
+            }
+            List<string> found = new List<string>();
+            HashSet<string> seen = new HashSet<string>();
+            foreach (string p in all)
+                if (IsChromiumBrowser(p) && File.Exists(p) && seen.Add(Util.NormPath(p))) found.Add(p);
+            return found;
+        }
+
+        // Official Google Chrome ignores --load-extension; it needs the DevTools
+        // command Extensions.loadUnpacked instead (see LoadExtensionInChrome).
+        private bool IsGoogleChrome() { return BrowserName(cfg.BrowserPath) == "Google Chrome"; }
+
+        private void LoadExtensionInChrome()
+        {
+            Dictionary<string, object> ver = DevHttp.Json(cfg.Port, "/json/version", "GET");
+            CdpClient b = new CdpClient(Util.Str(ver, "webSocketDebuggerUrl"), "browser", null, false);
+            b.Cancelled = CanAbort;
+            try
+            {
+                b.Connect();
+                Dictionary<string, object> pars = new Dictionary<string, object>();
+                pars["path"] = cfg.Extension;
+                string id = Util.Str(b.Send("Extensions.loadUnpacked", pars), "id");
+                if (id != "") extId = id;
+            }
+            catch (StopException) { throw; }
+            catch (Exception ex)
+            {
+                throw new Exception("Google Chrome không cho nạp extension mtinbox (" + ex.Message + "). Hãy cập nhật Chrome hoặc chọn Microsoft Edge ở ô Trình duyệt.");
+            }
+            finally { b.Close(); }
         }
 
         private static string Q(string s)
@@ -374,10 +476,19 @@ namespace MtInbox
             args.Add("--user-data-dir=" + Q(cfg.Profile));
             args.Add("--no-first-run");
             args.Add("--no-default-browser-check");
+            // Chrome tự đánh dấu cửa sổ "bị che" (native window occlusion) khi mở bằng
+            // tự động hoá rồi ngừng vẽ -> cửa sổ trắng dù trang đã tải xong. Tắt đi để
+            // cửa sổ đăng nhập luôn hiển thị (áp dụng cho cả Chrome lẫn Edge, vô hại).
+            args.Add("--disable-features=CalculateNativeWinOcclusion");
+            args.Add("--disable-backgrounding-occluded-windows");
             args.Add("--mute-audio");
             args.Add("--window-size=1366,900");
-            args.Add("--disable-extensions-except=" + Q(cfg.Extension));
-            args.Add("--load-extension=" + Q(cfg.Extension));
+            if (IsGoogleChrome()) args.Add("--enable-unsafe-extension-debugging");
+            else
+            {
+                args.Add("--disable-extensions-except=" + Q(cfg.Extension));
+                args.Add("--load-extension=" + Q(cfg.Extension));
+            }
             if (cfg.Mode == "hidden") { args.Add("--headless=new"); args.Add("--disable-gpu"); }
             args.Add("about:blank");
             ProcessStartInfo psi = new ProcessStartInfo();
@@ -403,7 +514,7 @@ namespace MtInbox
                     if (v != null && v.ContainsKey("Browser")) return;
                 }
                 catch { }
-                Thread.Sleep(200);
+                Pause(200);
             }
             throw new Exception("Không kết nối được DevTools trên cổng " + cfg.Port + ". Có thể profile đang được mở bởi cửa sổ trình duyệt khác.");
         }
@@ -429,12 +540,7 @@ namespace MtInbox
                 }
             }
             catch { }
-            DateTime start = DateTime.UtcNow;
-            while ((DateTime.UtcNow - start).TotalSeconds < 3)
-            {
-                try { if (browser.HasExited) return; } catch { return; }
-                Thread.Sleep(100);
-            }
+            try { if (browser.WaitForExit(3000)) return; } catch { return; }
             try { if (!browser.HasExited) browser.Kill(); } catch { }
             Thread.Sleep(300);
         }
@@ -562,7 +668,7 @@ namespace MtInbox
             {
                 target = FindWorkerTarget();
                 if (target != null) break;
-                Thread.Sleep(200);
+                Pause(200);
             }
             if (!string.IsNullOrEmpty(wakeId))
             {
@@ -584,6 +690,7 @@ namespace MtInbox
                 if (state.extId != id) { state.extId = id; SaveState(); }
             }
             CdpClient c = new CdpClient(Util.Str(target, "webSocketDebuggerUrl"), "worker", null, true);
+            c.Cancelled = CanAbort;
             c.Connect();
             workerCdp = c;
             return workerCdp;
@@ -599,11 +706,12 @@ namespace MtInbox
                     return EnsureWorkerCdp().Eval(expression);
                 }
                 catch (EvalException) { throw; }
+                catch (StopException) { throw; }
                 catch (Exception ex)
                 {
                     last = ex;
                     if (workerCdp != null) { try { workerCdp.Close(); } catch { } workerCdp = null; }
-                    Thread.Sleep(350);
+                    Pause(350);
                 }
             }
             throw last ?? new Exception("Service worker không phản hồi.");
@@ -620,7 +728,7 @@ namespace MtInbox
             bool accept = false;
             lock (dialogLock)
             {
-                if (dialogMode == "batch") accept = Regex.IsMatch(message, "Tự động gửi|Tiếp tục lượt tự động gửi");
+                if (dialogMode == "batch") accept = Regex.IsMatch(message, "Tự động gửi|Tiếp tục lượt tự động gửi|Gửi bằng token|Tiếp tục gửi token");
                 lastDialogMessage = message;
                 lastDialogAccepted = accept;
                 lastDialogAt = Environment.TickCount;
@@ -661,6 +769,7 @@ namespace MtInbox
             pageTargetId = Util.Str(target, "id");
             if (pageCdp != null) { try { pageCdp.Close(); } catch { } pageCdp = null; }
             CdpClient cdp = new CdpClient(Util.Str(target, "webSocketDebuggerUrl"), "page", OnPageEvent, true);
+            cdp.Cancelled = CanAbort;
             cdp.Connect();
             pageCdp = cdp;
             try { cdp.Send("Page.enable", new Dictionary<string, object>()); } catch { }
@@ -682,6 +791,7 @@ namespace MtInbox
                 {
                     return EnsurePageCdp().Eval(expression);
                 }
+                catch (StopException) { throw; }
                 catch (EvalException ex)
                 {
                     if (!Regex.IsMatch(ex.Message, "Execution context was destroyed|Cannot find context|Inspected target navigated", RegexOptions.IgnoreCase)) throw;
@@ -692,7 +802,7 @@ namespace MtInbox
                     last = ex;
                     if (pageCdp != null && pageCdp.IsClosed) { try { pageCdp.Close(); } catch { } pageCdp = null; }
                 }
-                Thread.Sleep(450);
+                Pause(450);
             }
             throw last ?? new Exception("Trang không phản hồi.");
         }
@@ -725,6 +835,143 @@ namespace MtInbox
             catch { }
         }
 
+        // ---- Lấy token Facebook từ trình duyệt đang đăng nhập (không bao giờ ghi token ra log) ----
+
+        private const string TokenScanJs =
+            "(function(){var out=[],seen={};function push(s){if(typeof s!=='string')return;var m=s.match(/EAA[0-9A-Za-z_\\-]{20,}/g);if(!m)return;for(var i=0;i<m.length;i++){var t=m[i];if(!seen[t]){seen[t]=1;out.push(t);}}}" +
+            "try{push(document.documentElement?document.documentElement.innerHTML:'');}catch(e){}" +
+            "try{push(JSON.stringify(window.localStorage));}catch(e){}" +
+            "try{push(JSON.stringify(window.sessionStorage));}catch(e){}" +
+            "try{for(var k in window){try{var v=window[k];if(typeof v==='string')push(v);}catch(e){}}}catch(e){}" +
+            "return out.slice(0,16);})()";
+
+        private readonly HashSet<string> triedTokens = new HashSet<string>();
+
+        /// <summary>
+        /// Reads a working Facebook access token out of the browser the user just logged into.
+        /// Call only while a setup/keep-open session holds the browser open: the engine thread is
+        /// idle in the keep-open wait then, so the page CDP is free to use from the UI thread.
+        /// </summary>
+        public string ExtractToken()
+        {
+            if (browser == null)
+                throw new Exception("Chưa mở trình duyệt. Bấm \"1. Đăng nhập & cài đặt (mở cửa sổ)\" rồi đăng nhập Facebook trước nhé.");
+            triedTokens.Clear();
+            bool sawAny = false;
+
+            // 1) Trang đang mở (business.facebook.com thường nhúng sẵn token).
+            List<string> cands = new List<string>();
+            try { cands = CollectTokens(EnsurePageCdp()); } catch { }
+            sawAny = sawAny || cands.Count > 0;
+            string ok = ValidateFirst(cands);
+            if (ok != "") return ok;
+
+            // 2) Mở tab tạm tới vài trang có nhúng token rồi đóng lại (không đụng tab inbox).
+            string[] sources = {
+                "https://business.facebook.com/business_locations",
+                "https://www.facebook.com/adsmanager/manage/accounts",
+                "https://business.facebook.com/latest/home"
+            };
+            for (int i = 0; i < sources.Length; i++)
+            {
+                List<string> more = CollectTokensInNewTab(sources[i]);
+                sawAny = sawAny || more.Count > 0;
+                ok = ValidateFirst(more);
+                if (ok != "") return ok;
+            }
+
+            if (!sawAny)
+                throw new Exception("Chưa đọc được token từ trình duyệt. Hãy chắc chắn anh đã đăng nhập Facebook trong cửa sổ vừa mở (vào được Business/inbox), rồi bấm lại.");
+            throw new Exception("Đọc được token nhưng Facebook không chấp nhận (phiên có thể bị hạn chế hoặc đã hết hạn). Thử đăng nhập lại, hoặc dán token thủ công.");
+        }
+
+        private List<string> CollectTokens(CdpClient c)
+        {
+            List<string> list = new List<string>();
+            object raw = c.Eval(TokenScanJs);
+            object[] arr = raw as object[];
+            if (arr != null)
+            {
+                foreach (object o in arr)
+                {
+                    string str = Convert.ToString(o, CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrEmpty(str)) list.Add(str);
+                }
+            }
+            return list;
+        }
+
+        private List<string> CollectTokensInNewTab(string url)
+        {
+            List<string> found = new List<string>();
+            CdpClient b = null, tab = null;
+            string targetId = "";
+            try
+            {
+                Dictionary<string, object> ver = DevHttp.Json(cfg.Port, "/json/version", "GET");
+                b = new CdpClient(Util.Str(ver, "webSocketDebuggerUrl"), "browser", null, false);
+                b.Cancelled = CanAbort;
+                b.Connect();
+                Dictionary<string, object> pars = new Dictionary<string, object>();
+                pars["url"] = url;
+                targetId = Util.Str(b.Send("Target.createTarget", pars), "targetId");
+                if (string.IsNullOrEmpty(targetId)) return found;
+
+                string ws = "";
+                for (int i = 0; i < 40 && ws == ""; i++)
+                {
+                    foreach (Dictionary<string, object> tg in DevHttp.Targets(cfg.Port))
+                        if (Util.Str(tg, "id") == targetId) { ws = Util.Str(tg, "webSocketDebuggerUrl"); break; }
+                    if (ws == "") Pause(150);
+                }
+                if (ws == "") return found;
+
+                tab = new CdpClient(ws, "token", null, false);
+                tab.Cancelled = CanAbort;
+                tab.Connect();
+
+                // Trang tải động (JS): quét vài lần tới khi thấy token hoặc hết ~8s.
+                for (int i = 0; i < 12; i++)
+                {
+                    Pause(600);
+                    List<string> got = new List<string>();
+                    try { got = CollectTokens(tab); } catch { }
+                    for (int j = 0; j < got.Count; j++) if (found.IndexOf(got[j]) < 0) found.Add(got[j]);
+                    if (found.Count > 0) break;
+                }
+                return found;
+            }
+            catch (StopException) { throw; }
+            catch { return found; }
+            finally
+            {
+                try { if (tab != null) tab.Close(); } catch { }
+                try
+                {
+                    if (b != null && !string.IsNullOrEmpty(targetId))
+                    {
+                        Dictionary<string, object> cp = new Dictionary<string, object>();
+                        cp["targetId"] = targetId;
+                        b.Send("Target.closeTarget", cp);
+                    }
+                }
+                catch { }
+                try { if (b != null) b.Close(); } catch { }
+            }
+        }
+
+        private string ValidateFirst(List<string> candidates)
+        {
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                string t = (candidates[i] ?? "").Trim();
+                if (t.Length < 20 || !triedTokens.Add(t)) continue;
+                try { if (GraphApi.ValidToken(t, cfg.GraphBase)) return t; }
+                catch { }
+            }
+            return "";
+        }
+
         private void WaitForInbox()
         {
             bool isLocal = Regex.IsMatch(cfg.InboxUrl, "^https?://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:|/|$)", RegexOptions.IgnoreCase);
@@ -733,8 +980,9 @@ namespace MtInbox
             DateTime lastLog = DateTime.MinValue;
             bool loginLogged = false;
             string infoJs = @"(function () {
-                return { href: location.href, ready: document.readyState, host: !!document.getElementById('mtinbox-host'),
-                  text: document.body ? String(document.body.innerText || '').slice(0, 300) : '', title: document.title };
+                var host = !!document.getElementById('mtinbox-host');
+                return { href: location.href, ready: document.readyState, host: host,
+                  text: !host && document.body ? String(document.body.innerText || '').slice(0, 300) : '', title: document.title };
             })()";
             while (true)
             {
@@ -781,7 +1029,7 @@ namespace MtInbox
                     Log("Đang chờ trang inbox & extension sẵn sàng... (" + (info != null ? Util.Str(info, "href") : "?") + ")");
                     lastLog = DateTime.UtcNow;
                 }
-                Thread.Sleep(700);
+                Pause(700);
             }
         }
 
@@ -796,6 +1044,10 @@ namespace MtInbox
             var ev = sr.querySelector('#mt-event');
             var live = sr.querySelector('#mt-live-line');
             var io = sr.querySelector('#mt-io-status');
+            var tstart = sr.querySelector('#mt-token-batch-start');
+            var tstop = sr.querySelector('#mt-token-batch-stop');
+            var tstatus = sr.querySelector('#mt-token-batch-status');
+            var tbox = sr.querySelector('#mt-token-box');
             var toasts = [];
             var all = sr.querySelectorAll('.mt-toast');
             for (var i = 0; i < all.length; i++) { if (!all[i].hidden) toasts.push(all[i].textContent.trim()); }
@@ -811,7 +1063,13 @@ namespace MtInbox
                 live: live ? live.textContent.trim() : '',
                 version: (sr.querySelector('.mt-ver') || {}).textContent || '',
                 io: io ? io.textContent.trim() : '',
-                toast: toasts.join(' | ')
+                toast: toasts.join(' | '),
+                tokenBox: !!tbox,
+                tokenStart: !!tstart,
+                tokenStop: !!tstop,
+                tokenStartLabel: tstart ? tstart.textContent.trim() : '',
+                tokenStartDisabled: tstart ? !!tstart.disabled : null,
+                tokenStatus: tstatus ? tstatus.textContent.trim() : ''
             };
         })()";
 
@@ -839,6 +1097,16 @@ namespace MtInbox
                 }
             }
             s.Status = Util.Str(d, "status");
+            s.TokenStart = Util.Bool(d, "tokenStart");
+            s.TokenStop = Util.Bool(d, "tokenStop");
+            s.TokenStartLabel = Util.Str(d, "tokenStartLabel");
+            s.TokenStatus = Util.Str(d, "tokenStatus");
+            object tsd;
+            if (d.TryGetValue("tokenStartDisabled", out tsd))
+            {
+                if (tsd == null || tsd == DBNull.Value) s.TokenStartDisabled = null;
+                else { try { s.TokenStartDisabled = Convert.ToBoolean(tsd, CultureInfo.InvariantCulture); } catch { s.TokenStartDisabled = null; } }
+            }
             s.EventText = Util.Str(d, "event");
             s.EventClass = Util.Str(d, "eventClass");
             s.Live = Util.Str(d, "live");
@@ -872,7 +1140,7 @@ namespace MtInbox
                 }
                 catch (StopException) { throw; }
                 catch (Exception ex) { lastErr = ex.Message; }
-                Thread.Sleep(180);
+                Pause(180);
             }
             throw new Exception("Hết giờ chờ " + label + " (giá trị cuối: " + Util.Serialize(lastVal) + (lastErr != "" ? ", lỗi: " + lastErr : "") + ")");
         }
@@ -880,7 +1148,7 @@ namespace MtInbox
         private void EnsurePanelOpen()
         {
             PageSnap snap = GetSnap();
-            for (int i = 0; i < 10 && !snap.Panel; i++) { Thread.Sleep(300); snap = GetSnap(); }
+            for (int i = 0; i < 10 && !snap.Panel; i++) { Pause(300); snap = GetSnap(); }
             if (!snap.Panel) throw new Exception("Không thấy panel mtinbox trong trang (content script chưa chạy trên trang này?).");
             if (snap.Open) return;
             object tabsObj = WorkerEval("(function () { return chrome.tabs.query({}).then(function (ts) { return ts.map(function (t) { return { id: t.id, url: t.url || '', active: !!t.active }; }); }); })()");
@@ -933,7 +1201,7 @@ namespace MtInbox
             {
                 snap = GetSnap();
                 if (snap.Open) return;
-                Thread.Sleep(200);
+                Pause(200);
             }
             throw new Exception("Panel không mở sau khi gọi service worker (thử tải lại extension trong profile runner).");
         }
@@ -961,7 +1229,7 @@ namespace MtInbox
                 string io = Convert.ToString(PageEval(ioJs), CultureInfo.InvariantCulture) ?? "";
                 if (io.StartsWith("Đã nhập")) { Log("Đã nhập backup: " + io); return; }
                 if (io.StartsWith("Không nhập") || io.StartsWith("Không xuất")) throw new Exception(io);
-                Thread.Sleep(200);
+                Pause(200);
             }
             throw new Exception("Nhập backup chưa xác nhận được (không thấy “Đã nhập”).");
         }
@@ -984,71 +1252,85 @@ namespace MtInbox
                 return set('#mt-batch-delay', delay) && set('#mt-batch-max', max);
             })(" + cfg.DelaySec.ToString(CultureInfo.InvariantCulture) + ", " + cfg.MaxPerCycle.ToString(CultureInfo.InvariantCulture) + ")";
             if (!IsTruthy(PageEval(expr))) throw new Exception("Không đặt được thời gian nghỉ / tối đa mỗi lượt (ô đang bị khoá?).");
-            Thread.Sleep(300);
+            Pause(300);
         }
 
         private ExtState ReadExtState()
         {
-            string js = @"chrome.storage.local.get(['mtinbox_state_v1']).then(function (r) {
+            string js = @"chrome.storage.local.get(['mtinbox_state_v1', 'mtinbox_token_batch_v1']).then(function (r) {
                 var s = r.mtinbox_state_v1 || {};
-                return {
-                    template: s.template || '',
-                    batchCheckpoint: s.batchCheckpoint || null,
-                    activeId: s.activeId || null,
-                    panelOpen: !!s.panelOpen,
-                    batchDelaySec: Number(s.batchDelaySec) || 0,
-                    batchMax: Number(s.batchMax) || 0,
-                    customers: (s.customers || []).map(function (c) { return { id: c.id, name: c.name || '', status: c.status || 'pending', url: c.url || '', hasLoc: !!(c.locator && c.locator.key) }; })
-                };
+                var out = { sent: 0, pending: 0, error: 0, activeName: '' };
+                (s.customers || []).forEach(function (c) {
+                    var k = c.status || 'pending';
+                    if (k === 'sent' || k === 'pending' || k === 'error') out[k] += 1;
+                    if (s.activeId && c.id === s.activeId) out.activeName = c.name || '';
+                });
+                function cp(x) { return x ? { sent: x.sent, planned: x.planned, pending: (x.pendingIds || []).length } : null; }
+                out.batchCheckpoint = cp(s.batchCheckpoint);
+                out.tokenCheckpoint = cp(r.mtinbox_token_batch_v1);
+                return out;
             })";
             Dictionary<string, object> d = Util.AsDict(WorkerEval(js));
             ExtState st = new ExtState();
             if (d == null) return st;
-            st.Template = Util.Str(d, "template");
-            st.ActiveId = Util.Str(d, "activeId");
-            st.PanelOpen = Util.Bool(d, "panelOpen");
-            st.BatchDelaySec = Util.Int(d, "batchDelaySec");
-            st.BatchMax = Util.Int(d, "batchMax");
-            object cpObj;
-            if (d.TryGetValue("batchCheckpoint", out cpObj) && cpObj != null && cpObj != DBNull.Value)
-            {
-                Dictionary<string, object> cd = Util.AsDict(cpObj);
-                if (cd != null)
-                {
-                    Checkpoint cp = new Checkpoint();
-                    cp.sent = Util.Int(cd, "sent");
-                    cp.planned = Util.Int(cd, "planned");
-                    object idsObj;
-                    if (cd.TryGetValue("pendingIds", out idsObj) && idsObj != null)
-                    {
-                        object[] ids = idsObj as object[];
-                        if (ids != null) foreach (object id in ids) if (id != null) cp.pendingIds.Add(Convert.ToString(id, CultureInfo.InvariantCulture));
-                    }
-                    st.Checkpoint = cp;
-                }
-            }
-            object custObj;
-            if (d.TryGetValue("customers", out custObj) && custObj != null)
-            {
-                object[] arr = custObj as object[];
-                if (arr != null)
-                {
-                    foreach (object o in arr)
-                    {
-                        Dictionary<string, object> c = Util.AsDict(o);
-                        if (c == null) continue;
-                        CustomerInfo ci = new CustomerInfo();
-                        ci.id = Util.Str(c, "id");
-                        ci.name = Util.Str(c, "name");
-                        ci.status = Util.Str(c, "status");
-                        if (ci.status == "") ci.status = "pending";
-                        ci.url = Util.Str(c, "url");
-                        ci.hasLoc = Util.Bool(c, "hasLoc");
-                        st.Customers.Add(ci);
-                    }
-                }
-            }
+            st.Sent = Util.Int(d, "sent");
+            st.Pending = Util.Int(d, "pending");
+            st.Error = Util.Int(d, "error");
+            st.ActiveName = Util.Str(d, "activeName");
+            st.Checkpoint = ParseCheckpoint(d, "batchCheckpoint");
+            st.TokenCheckpoint = ParseCheckpoint(d, "tokenCheckpoint");
             return st;
+        }
+
+        private static Checkpoint ParseCheckpoint(Dictionary<string, object> d, string key)
+        {
+            object o;
+            Dictionary<string, object> cd = d.TryGetValue(key, out o) ? Util.AsDict(o) : null;
+            if (cd == null) return null;
+            Checkpoint cp = new Checkpoint();
+            cp.sent = Util.Int(cd, "sent");
+            cp.planned = Util.Int(cd, "planned");
+            cp.pending = Util.Int(cd, "pending");
+            return cp;
+        }
+
+        private void SetTokenStorage()
+        {
+            string js = "chrome.storage.local.set({mtinbox_token_v1:{token:" + Util.JsLit(cfg.Token) + ",pageId:" + Util.JsLit(cfg.PageId ?? "") +
+                ",baseToken:" + Util.JsLit(cfg.Token) +
+                ",savedAt:Date.now()},mtinbox_graph_base_v1:" + Util.JsLit(cfg.GraphBase ?? "") + "})";
+            WorkerEval(js);
+            Pause(450);
+        }
+
+        private void ApplyCookies()
+        {
+            int n = 0;
+            string[] parts = (cfg.Cookie ?? "").Split(';');
+            foreach (string raw in parts)
+            {
+                string part = (raw ?? "").Trim();
+                if (part == "") continue;
+                int eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                string name = part.Substring(0, eq).Trim();
+                string value = part.Substring(eq + 1).Trim();
+                if (name == "" || value == "") continue;
+                try
+                {
+                    Dictionary<string, object> ck = new Dictionary<string, object>();
+                    ck["name"] = name;
+                    ck["value"] = value;
+                    ck["domain"] = ".facebook.com";
+                    ck["path"] = "/";
+                    ck["secure"] = true;
+                    ck["httpOnly"] = true;
+                    EnsurePageCdp().Send("Network.setCookie", ck);
+                    n++;
+                }
+                catch (Exception ex) { Log("Không đặt được cookie " + name + ": " + ex.Message); }
+            }
+            Log("Đã nạp " + n + " cookie đăng nhập vào profile (không ghi giá trị).");
         }
 
         /* ----------------------------- batch cycle --------------------------- */
@@ -1077,15 +1359,16 @@ namespace MtInbox
             }
         }
 
-        private bool ClickBatchStop()
+        private bool ClickBatchStop(bool tokenMode)
         {
             try
             {
+                string act = tokenMode ? "token-batch-stop" : "batch-stop";
                 string expr = @"(function () {
                     var h = document.getElementById('mtinbox-host');
                     var sr = h && h.shadowRoot;
                     if (!sr) return false;
-                    var b = sr.querySelector('[data-action=""batch-stop""]');
+                    var b = sr.querySelector('[data-action=""" + act + @"""]');
                     if (b && !b.disabled) { b.click(); return true; }
                     return false;
                 })()";
@@ -1096,26 +1379,43 @@ namespace MtInbox
 
         private CycleResult RunCycle()
         {
+            try { return RunCycleCore(); }
+            finally { batchRunning = false; }
+        }
+
+        private CycleResult RunCycleCore()
+        {
             EnsurePanelOpen();
+            bool tokenMode = !string.IsNullOrEmpty(cfg.Token);
+            if (tokenMode) SetTokenStorage();
             SetBatchInputs();
             PageSnap snap = GetSnap();
             ExtState st = ReadExtState();
-            int beforeSent = st.CountStatus("sent");
+            string startLabel0 = tokenMode ? snap.TokenStartLabel : snap.StartLabel;
+            bool? startDisabled0 = tokenMode ? snap.TokenStartDisabled : snap.StartDisabled;
+            Checkpoint cp0 = tokenMode ? st.TokenCheckpoint : st.Checkpoint;
+            int beforeSent = st.Sent;
             int nSent = beforeSent;
-            int nPending = st.CountStatus("pending");
-            int nErr = st.CountStatus("error");
+            int nPending = st.Pending;
+            int nErr = st.Error;
             Log("Trạng thái: " + nSent + " đã gửi, " + nPending + " chờ gửi" + (nErr > 0 ? ", " + nErr + " lỗi" : "") +
-                (st.Checkpoint != null ? ", lượt dở còn " + st.Checkpoint.pendingIds.Count + "/" + st.Checkpoint.planned + " khách" : "") + ".");
-            Log("Nút bắt đầu: “" + snap.StartLabel + "”" + (snap.StartDisabled == true ? " (đang tắt)" : "") + ".");
+                (cp0 != null ? ", lượt dở còn " + cp0.pending + "/" + cp0.planned + " khách" : "") + ".");
+            Log("Nút bắt đầu: “" + startLabel0 + "”" + (startDisabled0 == true ? " (đang tắt)" : "") + ".");
             if (!string.IsNullOrEmpty(snap.Version)) Log("Extension đang chạy: " + snap.Version);
-            if (snap.StartDisabled == true || string.IsNullOrEmpty(snap.StartLabel) || snap.StartLabel.Contains("Chưa có khách"))
+            bool idleNow = tokenMode
+                ? (snap.TokenStop == false && (snap.TokenStartDisabled == true || string.IsNullOrEmpty(snap.TokenStartLabel) || snap.TokenStartLabel.Contains("Chưa có")))
+                : (snap.StartDisabled == true || string.IsNullOrEmpty(snap.StartLabel) || snap.StartLabel.Contains("Chưa có khách"));
+            if (idleNow)
                 return new CycleResult { Outcome = "idle", EventText = snap.EventText, BeforeSent = beforeSent, AfterSent = beforeSent, Delta = 0, Next = snap, State = st };
             if (cfg.DryRun)
                 return new CycleResult { Outcome = "dry-run", EventText = snap.EventText, BeforeSent = beforeSent, AfterSent = beforeSent, Delta = 0, Next = snap, State = st };
 
+            if (stopRequested) throw new StopException();
+            batchRunning = true;
             SetDialogMode("batch");
             ResetDialog();
-            string clickJs = "(function () { var sr = document.getElementById('mtinbox-host').shadowRoot; var b = sr.querySelector('#mt-batch-start'); if (!b || b.disabled) return false; b.click(); return true; })()";
+            string startSel = tokenMode ? "#mt-token-batch-start" : "#mt-batch-start";
+            string clickJs = "(function () { var sr = document.getElementById('mtinbox-host').shadowRoot; var b = sr.querySelector('" + startSel + "'); if (!b || b.disabled) return false; b.click(); return true; })()";
             bool clicked = IsTruthy(PageEval(clickJs));
             if (!clicked) { SetDialogMode("normal"); throw new Exception("Không bấm được nút bắt đầu tự động gửi."); }
 
@@ -1125,7 +1425,7 @@ namespace MtInbox
             {
                 PageSnap s = null;
                 try { s = GetSnap(); } catch { s = null; }
-                if (s != null && s.Stop) { active = true; break; }
+                if (s != null && (tokenMode ? s.TokenStop : s.Stop)) { active = true; break; }
                 DialogInfo dlg = GetDialog();
                 if (dlg != null && !dlg.Accepted)
                 {
@@ -1151,6 +1451,9 @@ namespace MtInbox
             Nullable<DateTime> notReadySince = null;
             string lastHref = snap.Href ?? "";
             string lastProgressKey = "";
+            string lastPanelProgress = null;
+            DateTime readStateUntil = DateTime.MinValue;
+            DateTime nextStateRead = DateTime.MinValue;
             string lastStatusLogged = "";
             bool stopByQuiet = false;
             bool stopBySignal = false;
@@ -1164,13 +1467,13 @@ namespace MtInbox
                 {
                     stopByQuiet = true;
                     Log("Đến giờ nghỉ (" + cfg.QuietStart + "–" + cfg.QuietEnd + "): bấm “Dừng tự động” sau khách hiện tại (tiến độ được lưu).");
-                    quietClickOk = ClickBatchStop();
+                    quietClickOk = ClickBatchStop(tokenMode);
                 }
                 if (!stopBySignal && stopRequested)
                 {
                     stopBySignal = true;
                     Log("Nhận yêu cầu dừng: bấm “Dừng tự động” sau khách hiện tại (nếu đã bấm Gửi thì chờ xác nhận).");
-                    signalClickOk = ClickBatchStop();
+                    signalClickOk = ClickBatchStop(tokenMode);
                 }
 
                 PageSnap s = null;
@@ -1186,7 +1489,7 @@ namespace MtInbox
                         break;
                     }
                     idleSince = null;
-                    Thread.Sleep(1000);
+                    PollPause(1000);
                     continue;
                 }
                 notReadySince = null;
@@ -1196,35 +1499,55 @@ namespace MtInbox
                     lastHref = s.Href ?? "";
                 }
 
-                if (s.Stop)
+                if (tokenMode ? s.TokenStop : s.Stop)
                 {
                     idleSince = null;
                     // Nếu lần bấm Dừng trước rơi vào lúc trang đang chuyển hội thoại thì bấm lại.
-                    if (stopBySignal && !signalClickOk) signalClickOk = ClickBatchStop();
-                    if (stopByQuiet && !quietClickOk) quietClickOk = ClickBatchStop();
-                    if (!string.IsNullOrEmpty(s.Status) && s.Status.Contains("Đang tự động gửi"))
+                    if (stopBySignal && !signalClickOk) signalClickOk = ClickBatchStop(tokenMode);
+                    if (stopByQuiet && !quietClickOk) quietClickOk = ClickBatchStop(tokenMode);
+                    string stText = tokenMode ? s.TokenStatus : s.Status;
+                    if (!string.IsNullOrEmpty(stText) && stText.Contains("Đang tự động gửi"))
                     {
-                        string head = s.Status.Split('.')[0];
+                        string head = stText.Split('.')[0];
                         if (head != lastStatusLogged) { lastStatusLogged = head; Log(head + "."); }
                     }
-                    ExtState st2 = null;
-                    try { st2 = ReadExtState(); } catch { st2 = null; }
-                    if (st2 != null && st2.Checkpoint != null)
+                    // Reading storage loads the whole list (avatars included) in the
+                    // worker, so do it when the counter on the panel moves (retrying
+                    // briefly until storage catches up), plus a slow safety refresh.
+                    string panelProgress = Regex.Match(stText ?? "", @"\d+/\d+").Value;
+                    if (panelProgress != lastPanelProgress)
                     {
-                        Checkpoint cp = st2.Checkpoint;
-                        string key = cp.sent + "/" + cp.planned + "|" + cp.pendingIds.Count;
+                        lastPanelProgress = panelProgress;
+                        readStateUntil = DateTime.UtcNow.AddSeconds(5);
+                    }
+                    ExtState st2 = null;
+                    if (DateTime.UtcNow < readStateUntil || DateTime.UtcNow >= nextStateRead)
+                    {
+                        try { st2 = ReadExtState(); } catch { st2 = null; }
+                        nextStateRead = DateTime.UtcNow.AddSeconds(15);
+                    }
+                    Checkpoint cp2 = st2 != null ? (tokenMode ? st2.TokenCheckpoint : st2.Checkpoint) : null;
+                    if (cp2 != null)
+                    {
+                        string key = cp2.sent + "/" + cp2.planned + "|" + cp2.pending;
                         if (key != lastProgressKey)
                         {
                             lastProgressKey = key;
-                            CustomerInfo activeCust = null;
-                            foreach (CustomerInfo c in st2.Customers) if (c.id == st2.ActiveId) { activeCust = c; break; }
-                            Log("Tiến độ: đã gửi " + cp.sent + "/" + cp.planned + " trong lượt, còn " + cp.pendingIds.Count + " khách" + (activeCust != null ? " (đang ở: " + activeCust.name + ")" : "") + ".");
+                            readStateUntil = DateTime.MinValue;
+                            string custNote = "";
+                            if (!tokenMode)
+                            {
+                                if (st2.ActiveName != "") custNote = " (đang ở: " + st2.ActiveName + ")";
+                            }
+                            Log("Tiến độ: đã gửi " + cp2.sent + "/" + cp2.planned + " trong lượt, còn " + cp2.pending + " khách" + custNote + ".");
                         }
                     }
                 }
                 else
                 {
-                    bool fin = IsFinalEvent(s.EventText) || (s.StartDisabled == false && !string.IsNullOrEmpty(s.StartLabel) && !s.StartLabel.Contains("Chưa có khách"));
+                    bool fin = IsFinalEvent(s.EventText) || (tokenMode
+                        ? (s.TokenStartDisabled == false && !string.IsNullOrEmpty(s.TokenStartLabel))
+                        : (s.StartDisabled == false && !string.IsNullOrEmpty(s.StartLabel) && s.StartLabel.IndexOf("Chưa có khách") < 0));
                     if (fin)
                     {
                         if (idleSince == null) idleSince = DateTime.UtcNow;
@@ -1232,12 +1555,12 @@ namespace MtInbox
                     }
                     else idleSince = null;
                 }
-                Thread.Sleep(1000);
+                PollPause(1000);
             }
 
             if (finalSnap == null)
             {
-                ClickBatchStop();
+                ClickBatchStop(tokenMode);
                 throw new Exception("Lượt tự động gửi chạy quá lâu (> 8 giờ) — đã bấm dừng. Tiến độ được lưu để tiếp tục.");
             }
 
@@ -1249,7 +1572,7 @@ namespace MtInbox
                 catch { Thread.Sleep(400); }
             }
             if (afterSt == null) afterSt = st;
-            int afterSent = afterSt.CountStatus("sent");
+            int afterSent = afterSt.Sent;
             int delta = Math.Max(0, afterSent - beforeSent);
             string eventText = finalSnap.EventText ?? "";
             string outcome = "error";
@@ -1265,15 +1588,25 @@ namespace MtInbox
 
         /* ----------------------------- scheduling ---------------------------- */
 
+        // Waits on the stop signal instead of waking up 5 times a second, so long
+        // breaks cost no CPU and "Dừng" takes effect at once. Capped slices keep the
+        // wall-clock deadline right after the computer has been asleep.
         private void SleepInterruptible(int ms)
         {
             DateTime end = DateTime.UtcNow.AddMilliseconds(Math.Max(0, ms));
-            while (DateTime.UtcNow < end)
+            while (!stopRequested)
             {
-                if (stopRequested) return;
-                int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
-                Thread.Sleep(Math.Min(200, Math.Max(1, left)));
+                double left = (end - DateTime.UtcNow).TotalMilliseconds;
+                if (left <= 0) return;
+                stopSignal.WaitOne((int)Math.Min(5000, Math.Max(1, left)));
             }
+        }
+
+        // Pause between polls of a running batch: a new stop request ends it early,
+        // but once stopping, keep the normal pace while waiting for confirmation.
+        private void PollPause(int ms)
+        {
+            if (stopRequested) Thread.Sleep(ms); else stopSignal.WaitOne(ms);
         }
 
         private bool WaitForWindow()
@@ -1321,6 +1654,7 @@ namespace MtInbox
 
         private int RunCycles()
         {
+            bool tokenMode = !string.IsNullOrEmpty(cfg.Token);
             int cyclesStarted = 0, errorStreak = 0, exitCode = 0;
             while (!stopRequested)
             {
@@ -1339,8 +1673,9 @@ namespace MtInbox
 
                 if (res.Outcome == "dry-run")
                 {
-                    Log("--dry-run: chưa bấm gửi gì. Nút hiện tại: “" + (res.Next != null ? res.Next.StartLabel : "") + "”." +
-                        (res.State.Checkpoint != null ? " Lượt dở còn " + res.State.Checkpoint.pendingIds.Count + " khách." : ""));
+                    Checkpoint cpDry = res.State != null ? (tokenMode ? res.State.TokenCheckpoint : res.State.Checkpoint) : null;
+                    Log("--dry-run: chưa bấm gửi gì. Nút hiện tại: “" + (res.Next != null ? (tokenMode ? res.Next.TokenStartLabel : res.Next.StartLabel) : "") + "”." +
+                        (cpDry != null ? " Lượt dở còn " + cpDry.pending + " khách." : ""));
                     break;
                 }
                 if (res.Outcome == "idle")
@@ -1379,7 +1714,7 @@ namespace MtInbox
                     errorStreak = 0;
                     exitCode = 0;
                     cyclesStarted++;
-                    bool more = res.Next != null && res.Next.StartDisabled == false && !string.IsNullOrEmpty(res.Next.StartLabel) && !res.Next.StartLabel.Contains("Chưa có khách");
+                    bool more = res.Next != null && (tokenMode ? (!res.Next.TokenStop && res.Next.TokenStartDisabled == false && !string.IsNullOrEmpty(res.Next.TokenStartLabel)) : (res.Next.StartDisabled == false && !string.IsNullOrEmpty(res.Next.StartLabel) && res.Next.StartLabel.IndexOf("Chưa có khách") < 0));
                     if (!more)
                     {
                         Log("Đã gửi xong toàn bộ khách chờ gửi trong danh sách.");
@@ -1390,7 +1725,7 @@ namespace MtInbox
                         Log("Hết " + cfg.Cycles + " lượt cấu hình; vẫn còn khách chờ gửi — chạy lại runner để gửi tiếp.");
                         break;
                     }
-                    Log("Còn khách chờ gửi (nút: “" + res.Next.StartLabel + "”).");
+                    Log("Còn khách chờ gửi (nút: “" + (tokenMode ? res.Next.TokenStartLabel : res.Next.StartLabel) + "”).");
                     int waitMs = Math.Max(0, cfg.CooldownMin * 60000);
                     if (waitMs > 0)
                     {
@@ -1409,7 +1744,8 @@ namespace MtInbox
                         Log("Đã dừng theo yêu cầu.");
                         break;
                     }
-                    int remain = res.State != null && res.State.Checkpoint != null ? res.State.Checkpoint.pendingIds.Count : 0;
+                    Checkpoint cpRemain = res.State != null ? (tokenMode ? res.State.TokenCheckpoint : res.State.Checkpoint) : null;
+                    int remain = cpRemain != null ? cpRemain.pending : 0;
                     if (res.QuietStop)
                     {
                         Log("Đã dừng vì đến giờ nghỉ; còn " + remain + " khách trong lượt đã lưu. Sẽ tiếp tục sau giờ nghỉ.");
@@ -1425,8 +1761,9 @@ namespace MtInbox
                 exitCode = 2;
                 cyclesStarted++;
                 Log("Lượt gặp bất thường và đã tự dừng: " + (string.IsNullOrEmpty(res.EventText) ? "(không rõ)" : res.EventText));
-                if (res.State != null && res.State.Checkpoint != null)
-                    Log("Còn " + res.State.Checkpoint.pendingIds.Count + " khách trong lượt đã lưu. Khách đã bấm Gửi nhưng chưa xác nhận (nếu có) đã được đánh dấu “Lỗi” để không gửi trùng.");
+                Checkpoint cpAnomaly = res.State != null ? (tokenMode ? res.State.TokenCheckpoint : res.State.Checkpoint) : null;
+                if (cpAnomaly != null)
+                    Log("Còn " + cpAnomaly.pending + " khách trong lượt đã lưu. Khách đã bấm Gửi nhưng chưa xác nhận (nếu có) đã được đánh dấu “Lỗi” để không gửi trùng.");
                 if (cfg.Cycles == 1) break;
                 if (errorStreak >= 3)
                 {
@@ -1455,12 +1792,15 @@ namespace MtInbox
                 Log("mtinbox runner v" + RunnerVersion + " (bản .exe) — chế độ " + cfg.Mode + ", trình duyệt " + Path.GetFileName(cfg.BrowserPath) + ", profile " + cfg.Profile + ".");
                 Log("Cấu hình: nghỉ " + cfg.DelaySec + "s/tin, tối đa " + (cfg.MaxPerCycle == 0 ? "tất cả" : cfg.MaxPerCycle.ToString()) + " khách/lượt, " +
                     (cfg.Cycles == 0 ? "không giới hạn lượt" : cfg.Cycles + " lượt") + ", giới hạn ngày " + (cfg.DailyCap == 0 ? "không" : cfg.DailyCap + " tin") +
-                    ", giờ nghỉ " + (cfg.QuietHours ? cfg.QuietStart + "–" + cfg.QuietEnd : "tắt") + (cfg.DryRun ? ", DRY-RUN (không gửi)" : "") + ".");
+                    ", giờ nghỉ " + (cfg.QuietHours ? cfg.QuietStart + "–" + cfg.QuietEnd : "tắt") + (cfg.DryRun ? ", DRY-RUN (không gửi)" : "") +
+                    (string.IsNullOrEmpty(cfg.Token) ? "" : ", gửi bằng token (Graph API)") + (string.IsNullOrEmpty(cfg.Cookie) ? "" : ", có cookie đăng nhập") + ".");
                 if (!string.IsNullOrEmpty(cfg.ImportBackup) && !File.Exists(cfg.ImportBackup))
                     throw new Exception("Không thấy file backup: " + cfg.ImportBackup);
                 LaunchBrowser();
                 WaitForDevtools();
+                if (IsGoogleChrome()) LoadExtensionInChrome();
                 ConnectPage();
+                if (!string.IsNullOrEmpty(cfg.Cookie)) ApplyCookies();
                 CloseExtraTabs();
                 Navigate(cfg.InboxUrl);
                 Log("Đã mở trang inbox: " + cfg.InboxUrl);
@@ -1492,7 +1832,7 @@ namespace MtInbox
                         while (!stopRequested)
                         {
                             try { if (browser.HasExited) break; } catch { break; }
-                            Thread.Sleep(200);
+                            stopSignal.WaitOne(500);
                         }
                     }
                 }

@@ -46,6 +46,10 @@
     skipped: { label: 'Bỏ qua', short: '→', cls: 'skipped' }
   };
 
+  var TOKEN_KEY = 'mtinbox_token_v1';
+  var TOKEN_BATCH_KEY = 'mtinbox_token_batch_v1';
+  var GRAPH_BASE_KEY = 'mtinbox_graph_base_v1';
+
   var SVG = {
     minus: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
     open: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg>',
@@ -518,6 +522,11 @@
     var action = el.dataset.action;
     var id = el.dataset.id || '';
 
+    if (tokenBatchActive() && action !== 'token-batch-stop' && action !== 'tab' && action !== 'collapse') {
+      toast('Đang gửi bằng token — bấm “Dừng gửi token” nếu anh muốn thao tác khác.', 'warn');
+      return;
+    }
+
     // While a batch is running the queue, template, images and statuses are
     // locked so nothing can change under the loop between opening a thread and
     // clicking Send. Only viewing tabs, collapsing the panel and Stop are allowed.
@@ -527,6 +536,29 @@
     }
 
     switch (action) {
+      case 'token-toggle': {
+        var ti = shadow && shadow.getElementById('mt-token-input');
+        if (ti) {
+          var show = ti.type === 'password';
+          ti.type = show ? 'text' : 'password';
+          el.textContent = show ? 'Ẩn' : 'Hiện';
+        }
+        break;
+      }
+      case 'token-save': handleTokenSave(); break;
+      case 'token-check': handleTokenCheck(); break;
+      case 'token-pages': handleTokenPages(); break;
+      case 'token-clear': handleTokenClear(); break;
+      case 'token-batch-start':
+        handleTokenBatchStart().catch(function (e) {
+          setEvent('warn', 'Lỗi gửi bằng token: ' + String((e && e.message) || e));
+          ui.busy = false;
+          tokenBatchRun = null;
+          renderView();
+        });
+        break;
+      case 'token-batch-stop': handleTokenBatchStop(); break;
+      case 'token-batch-new': handleTokenBatchNew(); break;
       case 'batch-start':
         handleBatchStart(false);
         break;
@@ -628,6 +660,27 @@
   function onInput(e) {
     var t = e.target;
     if (!t || !t.id) return;
+    if (t.id === 'mt-token-input' || t.id === 'mt-page-id-input') {
+      if (batchActive() || tokenBatchActive()) return;
+      if (t.id === 'mt-token-input') {
+        var tv = String(t.value || '').trim();
+        tokenCreds.token = tv;
+        tokenCreds.baseToken = tv;
+        tokenCreds.pageId = '';
+        tokenCreds.pageName = '';
+        tokenUi.pages = [];
+        tokenUi.pagesBase = '';
+        var pi = shadow && shadow.getElementById('mt-page-id-input');
+        if (pi) pi.value = '';
+      } else {
+        var pv = String(t.value || '').replace(/[^0-9]/g, '');
+        tokenCreds.pageId = pv;
+        tokenCreds.pageName = '';
+      }
+      clearTimeout(tokenSaveTimer);
+      tokenSaveTimer = setTimeout(function () { writeTokenCreds(); }, 400);
+      return;
+    }
     if (batchActive()) return;
     if (t.id === 'mt-live-name') {
       ui.liveName = t.value;
@@ -665,6 +718,11 @@
   function onChange(e) {
     var t = e.target;
     if (!t || !t.id) return;
+    if (t.id === 'mt-page-select') {
+      if (batchActive() || tokenBatchActive()) return;
+      handleTokenPageSelect(t.value);
+      return;
+    }
     if (batchActive()) return;
     if (t.id === 'mt-auto-next') {
       state.autoNext = !!t.checked;
@@ -757,6 +815,7 @@
       '</div>',
       '<label class="mt-check"><input type="checkbox" id="mt-auto-next"' + (state.autoNext ? ' checked' : '') + '><span>Tự mở hội thoại của khách kế tiếp sau khi gửi xong</span></label>',
       batchBoxHtml(),
+      tokenBoxHtml(),
       '<div class="mt-event" id="mt-event"></div>'
     ].join('');
 
@@ -961,6 +1020,511 @@
     }
     var st = viewEl.querySelector('#mt-batch-status');
     if (st) st.textContent = batchStatusText();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Token (Graph API)                                                   */
+  /* ------------------------------------------------------------------ */
+
+  var tokenCreds = { token: '', pageId: '', pageName: '', baseToken: '' };
+  var tokenCheckpoint = null;
+  var tokenUi = { status: '', pages: [], pagesBase: '' };
+  var tokenBatchRun = null;
+  var tokenSaveTimer = null;
+
+  function tokenBatchActive() {
+    return !!tokenBatchRun;
+  }
+
+  function tokenEligible() {
+    return state.customers.filter(function (c) {
+      return c && c.status === STATUS.PENDING && !!Core.cleanPsid(c.psid);
+    });
+  }
+
+  function normalizeTokenCheckpoint(cp) {
+    if (!cp || typeof cp !== 'object') return null;
+    var ids = Array.isArray(cp.pendingIds) ? cp.pendingIds : [];
+    var pending = [];
+    for (var i = 0; i < ids.length; i++) {
+      var c = findCustomer(String(ids[i]));
+      if (c && c.status === STATUS.PENDING && Core.cleanPsid(c.psid)) pending.push(c.id);
+    }
+    if (!pending.length) return null;
+    var planned = Number(cp.planned) || ids.length;
+    var sent = Number(cp.sent) || 0;
+    return { pendingIds: pending, planned: planned, sent: sent, startedAt: cp.startedAt || null };
+  }
+
+  function loadTokenCreds(silent) {
+    return new Promise(function (resolve) {
+      function finish(data) {
+        var creds = (data && data[TOKEN_KEY]) || {};
+        var tok = String(creds.token || '').trim();
+        tokenCreds = {
+          token: tok,
+          pageId: String(creds.pageId || '').replace(/[^0-9]/g, ''),
+          pageName: String(creds.pageName || ''),
+          baseToken: String(creds.baseToken || tok || '').trim()
+        };
+        tokenUi.pages = [];
+        tokenUi.pagesBase = '';
+        tokenCheckpoint = normalizeTokenCheckpoint(data && data[TOKEN_BATCH_KEY]);
+        if (!silent && tokenCreds.token) tokenUi.status = tokenSavedStatus();
+        resolve();
+      }
+      try {
+        var maybe = chrome.storage.local.get([TOKEN_KEY, TOKEN_BATCH_KEY], finish);
+        if (maybe && typeof maybe.then === 'function') maybe.then(finish, function () { finish(null); });
+      } catch (e) { finish(null); }
+    });
+  }
+
+  function writeTokenCreds() {
+    try {
+      if (tokenCreds.token) {
+        chrome.storage.local.set({ mtinbox_token_v1: {
+          token: tokenCreds.token,
+          pageId: tokenCreds.pageId,
+          pageName: tokenCreds.pageName || '',
+          baseToken: tokenCreds.baseToken || tokenCreds.token,
+          savedAt: Date.now()
+        } });
+      } else {
+        chrome.storage.local.remove(TOKEN_KEY);
+      }
+    } catch (e) {}
+  }
+
+  function saveTokenCheckpoint(cp) {
+    if (cp && (!cp.pendingIds || !cp.pendingIds.length)) cp = null;
+    tokenCheckpoint = cp;
+    try {
+      if (cp) chrome.storage.local.set({ mtinbox_token_batch_v1: cp });
+      else chrome.storage.local.remove(TOKEN_BATCH_KEY);
+    } catch (e) {}
+  }
+
+  function tokenCredsCheckpointNext(changes) {
+    if (changes[TOKEN_BATCH_KEY]) return normalizeTokenCheckpoint(changes[TOKEN_BATCH_KEY].newValue);
+    return tokenCheckpoint;
+  }
+
+  function removeTokenCheckpointId(id) {
+    if (!tokenCheckpoint) return;
+    var next = tokenCheckpoint.pendingIds.filter(function (x) { return x !== id; });
+    saveTokenCheckpoint(next.length ? { pendingIds: next, planned: tokenCheckpoint.planned, sent: tokenCheckpoint.sent, startedAt: tokenCheckpoint.startedAt } : null);
+  }
+
+  function tokenBatchStatusText() {
+    if (!tokenBatchRun) return '';
+    var done = tokenBatchRun.sent;
+    var total = tokenBatchRun.planned;
+    if (tokenBatchRun.pauseText) return 'Đã gửi ' + done + '/' + total + ' (' + tokenBatchRun.pauseText + ')';
+    return 'Đang gửi bằng token: ' + done + '/' + total;
+  }
+
+  function tokenBoxHtml() {
+    var has = !!tokenCreds.token;
+    var active = tokenBatchActive();
+    var lock = ui.busy || active || batchActive();
+    var elig = tokenEligible();
+    var saved = tokenCheckpoint;
+    var attCount = state.attachments.length;
+    var imgBlock = attCount > 1;
+    var extra = '';
+    if (imgBlock) extra = '<div class="mt-note">Gửi bằng token chỉ hỗ trợ tối đa 1 ảnh mỗi tin (đang có ' + attCount + ' ảnh) — bỏ bớt ảnh hoặc dùng “Tự động gửi lần lượt” qua trang.</div>';
+    else if (!elig.length && !saved) extra = '<div class="mt-note">Không có khách nào có PSID. Nhập backup JSON có trường "psid" (ID số của khách) để gửi bằng token.</div>';
+    var pages = tokenUi.pages || [];
+    var hasSelectedPage = false;
+    for (var pi = 0; pi < pages.length; pi++) if (String(pages[pi].id) === String(tokenCreds.pageId)) { hasSelectedPage = true; break; }
+    var needPick = pages.length > 1 && !tokenCreds.pageId;
+    var canStart = !lock && has && !imgBlock && !needPick && (saved ? saved.pendingIds.length > 0 : elig.length > 0);
+    var label = saved ? ('Tiếp tục gửi token ' + saved.pendingIds.length + ' khách') : ('Gửi bằng token ' + elig.length + ' khách');
+    var status = tokenUi.status || (has ? tokenSavedStatus() : 'Chưa lưu token.');
+    var pageSelect = '';
+    if (pages.length) {
+      pageSelect = '<label class="mt-field" for="mt-page-select"><span>Chọn Page có thể gửi (' + pages.length + ' Page)</span>' +
+        '<select id="mt-page-select" class="mt-input"' + (lock ? ' disabled' : '') + '>' +
+          (hasSelectedPage ? '' : '<option value="">— Chọn Page —</option>') +
+          pages.map(function (p) {
+            return '<option value="' + esc(p.id) + '"' + (String(p.id) === String(tokenCreds.pageId) ? ' selected' : '') + '>' +
+              esc((p.name || '(không tên)') + ' — ' + p.id) + '</option>';
+          }).join('') +
+        '</select></label>';
+    }
+    return '<section class="mt-section mt-token" id="mt-token-box">' +
+      '<div class="mt-label">Gửi bằng token Facebook (Graph API) <span class="mt-hint">không cần tạo Meta app</span></div>' +
+      '<label class="mt-field" for="mt-token-input"><span>Token Facebook (Page access token EAAB...)</span>' +
+        '<input id="mt-token-input" class="mt-input" type="password" autocomplete="off" spellcheck="false" placeholder="Dán token vào đây" value="' + esc(tokenCreds.token) + '"' + (lock ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<div class="mt-actions mt-actions-sub">' +
+        '<button type="button" class="mt-btn mt-btn-ghost" data-action="token-toggle" id="mt-token-toggle"' + (lock ? ' disabled' : '') + '>Hiện</button>' +
+        '<button type="button" class="mt-btn" data-action="token-pages" id="mt-token-pages"' + (lock ? ' disabled' : '') + '>Lấy danh sách Page</button>' +
+      '</div>' +
+      pageSelect +
+      '<label class="mt-field" for="mt-page-id-input"><span>Page ID (tuỳ chọn — trống = lấy từ token)</span>' +
+        '<input id="mt-page-id-input" class="mt-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Page ID (tuỳ chọn — trống = lấy từ token)" value="' + esc(tokenCreds.pageId) + '"' + (lock ? ' disabled' : '') + '>' +
+      '</label>' +
+      '<div class="mt-actions">' +
+        '<button type="button" class="mt-btn" data-action="token-save" id="mt-token-save"' + (lock ? ' disabled' : '') + '>Lưu token</button>' +
+        '<button type="button" class="mt-btn" data-action="token-check" id="mt-token-check"' + (lock ? ' disabled' : '') + '>Kiểm tra token</button>' +
+        '<button type="button" class="mt-btn mt-btn-ghost" data-action="token-clear" id="mt-token-clear"' + (lock ? ' disabled' : '') + '>Xoá token</button>' +
+      '</div>' +
+      '<div class="mt-note" id="mt-token-status">' + esc(status) + '</div>' +
+      '<div class="mt-actions">' +
+        (active
+          ? '<button type="button" class="mt-btn mt-btn-stop" data-action="token-batch-stop" id="mt-token-batch-stop">Dừng gửi token</button>'
+          : '<button type="button" class="mt-btn mt-btn-primary" data-action="token-batch-start" id="mt-token-batch-start"' + (canStart ? '' : ' disabled') + '>' + esc(label) + '</button>') +
+      '</div>' +
+      (saved && !active ? '<div class="mt-actions mt-actions-sub"><button type="button" class="mt-btn mt-btn-ghost" data-action="token-batch-new" id="mt-token-batch-new"' + (lock ? ' disabled' : '') + '>Bắt đầu lượt mới</button></div>' : '') +
+      '<div class="mt-note' + (active ? ' is-scanning' : '') + '" id="mt-token-batch-status">' + esc(tokenBatchStatusText()) + '</div>' +
+      '<div class="mt-note">Token gửi trực tiếp tới Graph API từ máy này, chỉ lưu trong trình duyệt (không vào backup/log). Mỗi khách cần PSID; tối đa 1 ảnh mỗi tin. Bấm “Kiểm tra token” trước khi gửi.</div>' +
+      extra +
+    '</section>';
+  }
+
+  function readTokenInputs() {
+    var ti = shadow && shadow.getElementById('mt-token-input');
+    var pi = shadow && shadow.getElementById('mt-page-id-input');
+    // Prefer what is typed in the panel, but never let a stale/empty input
+    // (e.g. panel rendered before storage.onChanged arrived) wipe stored creds.
+    // Clearing the field goes through onInput, which already sets creds to ''.
+    var tv = ti ? String(ti.value || '').trim() : '';
+    var pv = pi ? String(pi.value || '').replace(/[^0-9]/g, '') : '';
+    if (tv) tokenCreds.token = tv;
+    if (pv) tokenCreds.pageId = pv;
+    return tokenCreds;
+  }
+
+  function tokenSavedStatus() {
+    if (!tokenCreds.token) return 'Chưa lưu token.';
+    var s = 'Đã lưu token (' + Core.tokenMask(tokenCreds.token) + ')';
+    if (tokenCreds.pageId) s += ' cho Page ' + (tokenCreds.pageName || tokenCreds.pageId);
+    return s + '.';
+  }
+
+  function handleTokenSave() {
+    readTokenInputs();
+    writeTokenCreds();
+    tokenUi.status = tokenSavedStatus();
+    renderView();
+    toast(tokenCreds.token ? 'Đã lưu token trên máy này.' : 'Chưa có token.', tokenCreds.token ? 'info' : 'warn');
+  }
+
+  function applyTokenPageList(baseToken, pages, validName) {
+    tokenUi.pages = pages;
+    tokenUi.pagesBase = baseToken;
+    var cur = null;
+    for (var i = 0; i < pages.length; i++) if (String(pages[i].id) === String(tokenCreds.pageId)) { cur = pages[i]; break; }
+    if (pages.length === 1) {
+      cur = pages[0];
+    } else if (!cur) {
+      cur = null;
+    }
+    if (cur) {
+      tokenCreds.pageId = String(cur.id).replace(/[^0-9]/g, '');
+      tokenCreds.pageName = String(cur.name || '');
+      tokenCreds.token = String(cur.token || baseToken || tokenCreds.token);
+      tokenCreds.baseToken = baseToken || tokenCreds.baseToken || tokenCreds.token;
+      writeTokenCreds();
+      tokenUi.status = (validName ? 'Token hợp lệ: ' + validName + '. ' : '') +
+        'Đã chọn Page ' + (cur.name || cur.id) + ' (ID ' + cur.id + ') để gửi.';
+    } else {
+      tokenCreds.pageId = '';
+      tokenCreds.pageName = '';
+      tokenCreds.baseToken = baseToken || tokenCreds.token;
+      writeTokenCreds();
+      tokenUi.status = (validName ? 'Token hợp lệ: ' + validName + '. ' : '') +
+        'Tìm thấy ' + pages.length + ' Page có thể gửi — chọn Page bên dưới rồi bấm “Lưu token”.';
+    }
+    renderView();
+  }
+
+  function fetchTokenPages(baseToken, validName) {
+    chrome.runtime.sendMessage({ type: 'MTINBOX_TOKEN_PAGES', token: baseToken }, function (res) {
+      var err = chrome.runtime.lastError;
+      if (err) {
+        tokenUi.status = (validName ? 'Token hợp lệ: ' + validName + '. ' : '') + 'Không lấy được danh sách Page: ' + err.message;
+        renderView();
+        return;
+      }
+      if (!res || !res.ok) {
+        tokenUi.status = (validName ? 'Token hợp lệ: ' + validName + '. ' : '') + Core.tokenErrorInfo((res && res.error) || {}).text;
+        renderView();
+        return;
+      }
+      var pages = Array.isArray(res.pages) ? res.pages : [];
+      if (!pages.length) {
+        tokenUi.pages = [];
+        tokenUi.status = (validName ? 'Token hợp lệ: ' + validName + '. ' : '') + 'Không có Page nào để gửi bằng token này.';
+        renderView();
+        return;
+      }
+      applyTokenPageList(baseToken, pages, validName);
+    });
+  }
+
+  function handleTokenPages() {
+    readTokenInputs();
+    if (!tokenCreds.token) { tokenUi.status = 'Anh dán token Facebook trước nhé.'; renderView(); return; }
+    var askToken = tokenCreds.baseToken || tokenCreds.token;
+    tokenUi.status = 'Đang lấy danh sách Page có thể gửi...';
+    renderView();
+    fetchTokenPages(askToken, '');
+  }
+
+  function handleTokenPageSelect(pageId) {
+    var pages = tokenUi.pages || [];
+    var p = null;
+    for (var i = 0; i < pages.length; i++) if (String(pages[i].id) === String(pageId)) { p = pages[i]; break; }
+    if (!p) {
+      tokenCreds.pageId = '';
+      tokenCreds.pageName = '';
+      tokenUi.status = 'Chưa chọn Page.';
+      renderView();
+      return;
+    }
+    tokenCreds.pageId = String(p.id).replace(/[^0-9]/g, '');
+    tokenCreds.pageName = String(p.name || '');
+    tokenCreds.token = String(p.token || tokenUi.pagesBase || tokenCreds.token);
+    if (tokenUi.pagesBase) tokenCreds.baseToken = tokenUi.pagesBase;
+    writeTokenCreds();
+    tokenUi.status = 'Đã chọn Page: ' + (p.name || p.id) + ' (ID ' + p.id + ').';
+    renderView();
+    toast('Đã chọn Page ' + (p.name || p.id) + '.', 'info');
+  }
+
+  function handleTokenCheck() {
+    readTokenInputs();
+    if (!tokenCreds.token) { tokenUi.status = 'Anh dán token Facebook trước nhé.'; renderView(); return; }
+    writeTokenCreds();
+    tokenUi.status = 'Đang kiểm tra token...';
+    renderView();
+    chrome.runtime.sendMessage({ type: 'MTINBOX_TOKEN_CHECK', token: tokenCreds.token, pageId: tokenCreds.pageId }, function (res) {
+      var err = chrome.runtime.lastError;
+      if (err) { tokenUi.status = 'Không kiểm tra được token: ' + err.message; renderView(); return; }
+      if (res && res.ok) {
+        tokenUi.status = 'Token hợp lệ: ' + (res.name || '(không tên)') + '. Đang lấy danh sách Page...';
+        renderView();
+        var baseToken = tokenCreds.baseToken || tokenCreds.token;
+        fetchTokenPages(baseToken, res.name || '(không tên)');
+      } else {
+        tokenUi.status = Core.tokenErrorInfo((res && res.error) || {}).text;
+        renderView();
+      }
+    });
+  }
+
+  function handleTokenClear() {
+    tokenCreds = { token: '', pageId: '', pageName: '', baseToken: '' };
+    tokenUi.pages = [];
+    tokenUi.pagesBase = '';
+    try { chrome.storage.local.remove([TOKEN_KEY, TOKEN_BATCH_KEY]); } catch (e) {}
+    saveTokenCheckpoint(null);
+    tokenUi.status = 'Chưa lưu token.';
+    renderView();
+  }
+
+  function handleTokenBatchNew() {
+    if (tokenBatchActive() || ui.busy) return;
+    saveTokenCheckpoint(null);
+    tokenUi.status = tokenSavedStatus();
+    renderView();
+  }
+
+  function handleTokenBatchStop() {
+    if (!tokenBatchRun) return;
+    tokenBatchRun.cancelled = true;
+    tokenBatchRun.pauseText = '';
+    tokenUi.status = 'Đang dừng sau khách hiện tại...';
+    var st = shadow && shadow.getElementById('mt-token-batch-status');
+    if (st) st.textContent = tokenBatchStatusText();
+  }
+
+  function sendTokenMessage(payload) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.runtime.sendMessage(Object.assign({ type: 'MTINBOX_TOKEN_SEND' }, payload), function (res) {
+          var err = chrome.runtime.lastError;
+          if (err) { resolve({ ok: false, stage: 'send', error: { code: 0, message: err.message || String(err) } }); return; }
+          resolve(res || { ok: false, stage: 'send', error: { code: 0, message: 'Không có phản hồi.' } });
+        });
+      } catch (e) {
+        resolve({ ok: false, stage: 'send', error: { code: 0, message: String((e && e.message) || e) } });
+      }
+    });
+  }
+
+  function requestTokenPages(baseToken) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.runtime.sendMessage({ type: 'MTINBOX_TOKEN_PAGES', token: baseToken }, function (res) {
+          var err = chrome.runtime.lastError;
+          if (err) { resolve({ ok: false, error: { code: 0, message: err.message || String(err) } }); return; }
+          resolve(res || { ok: false, error: { code: 0, message: 'Không có phản hồi.' } });
+        });
+      } catch (e) {
+        resolve({ ok: false, error: { code: 0, message: String((e && e.message) || e) } });
+      }
+    });
+  }
+
+  // When the runner (.exe/CLI) supplies a user token + Page ID, or the user
+  // picked a Page from the list, make sure we send with that Page's access
+  // token when one is returned by /me/accounts. Already-resolved page tokens
+  // (baseToken differs from token) skip the extra call.
+  async function resolveTokenPage() {
+    if (!tokenCreds.pageId) return { ok: true };
+    if (tokenCreds.baseToken && tokenCreds.token && tokenCreds.baseToken !== tokenCreds.token) return { ok: true };
+    var baseToken = tokenCreds.baseToken || tokenCreds.token;
+    var res = await requestTokenPages(baseToken);
+    if (!res || !res.ok) {
+      return { ok: false, message: Core.tokenErrorInfo((res && res.error) || {}).text };
+    }
+    var pages = Array.isArray(res.pages) ? res.pages : [];
+    var found = null;
+    for (var i = 0; i < pages.length; i++) {
+      if (String(pages[i].id) === String(tokenCreds.pageId)) { found = pages[i]; break; }
+    }
+    if (!found) {
+      return { ok: false, message: 'Không tìm thấy Page ID ' + tokenCreds.pageId + ' trong danh sách Page của token. Bấm “Lấy danh sách Page” để chọn lại.' };
+    }
+    tokenCreds.baseToken = baseToken;
+    tokenCreds.pageId = String(found.id).replace(/[^0-9]/g, '');
+    tokenCreds.pageName = String(found.name || tokenCreds.pageName || '');
+    if (found.token) tokenCreds.token = String(found.token);
+    writeTokenCreds();
+    return { ok: true, page: found };
+  }
+
+  async function handleTokenBatchStart() {
+    if (tokenBatchActive() || ui.busy || batchActive()) return;
+    readTokenInputs();
+    if (!tokenCreds.token) {
+      tokenUi.status = 'Anh dán token Facebook rồi bấm “Lưu token” trước nhé.';
+      renderView();
+      toast('Chưa có token Facebook.', 'warn');
+      return;
+    }
+    tokenUi.status = 'Đang kiểm tra Page gửi...';
+    renderView();
+    var pageRes = await resolveTokenPage();
+    if (!pageRes.ok) {
+      tokenUi.status = pageRes.message;
+      renderView();
+      toast(pageRes.message, 'warn');
+      return;
+    }
+    tokenUi.status = tokenSavedStatus();
+    writeTokenCreds();
+    if (state.attachments.length > 1) {
+      toast('Mỗi tin token chỉ gửi được tối đa 1 ảnh. Anh bỏ bớt ảnh đi nhé.', 'warn');
+      return;
+    }
+    var delaySec = Math.round(batchDelayMs() / 1000);
+    if (state.batchDelaySec !== delaySec) { state.batchDelaySec = delaySec; saveState(); }
+    var maxCount = batchMaxCount();
+    var plannedIds, planned, prevSent;
+    if (tokenCheckpoint && tokenCheckpoint.pendingIds.length) {
+      plannedIds = tokenCheckpoint.pendingIds.slice();
+      planned = Math.max(tokenCheckpoint.planned, plannedIds.length);
+      prevSent = tokenCheckpoint.sent;
+    } else {
+      var elig = tokenEligible();
+      if (!elig.length) { toast('Không có khách nào đủ điều kiện gửi (cần PSID).', 'warn'); return; }
+      var picked = maxCount > 0 ? elig.slice(0, maxCount) : elig.slice();
+      plannedIds = picked.map(function (cus) { return typeof cus === 'string' ? cus : cus.id; });
+      planned = plannedIds.length;
+      prevSent = 0;
+    }
+    for (var j = 0; j < plannedIds.length; j++) {
+      var c0 = findCustomer(plannedIds[j]);
+      var idx0 = c0 ? state.customers.indexOf(c0) : -1;
+      var hasText = c0 && Core.renderTemplate(state.template || '', { fullName: customerDisplayName(c0, idx0) }).trim();
+      var hasImage = state.attachments.length === 1;
+      if (!c0 || (!hasText && !hasImage)) {
+        toast('Khách hàng có id ' + plannedIds[j] + ' thiếu nội dung tin (template trống và chưa chọn ảnh).', 'error');
+        return;
+      }
+    }
+    if (!window.confirm('Gửi bằng token cho ' + plannedIds.length + ' khách?\n- Nghỉ giữa mỗi tin: ' + delaySec + ' giây\n- Tối đa mỗi lượt: ' + (maxCount === 0 ? 'tất cả' : maxCount) + '\n- Gửi trực tiếp qua Graph API bằng token đã lưu; không mở hội thoại.')) return;
+    tokenBatchRun = { cancelled: false, planned: planned, sent: prevSent, plannedIds: plannedIds.slice(), pauseText: '' };
+    ui.busy = true;
+    saveTokenCheckpoint({ pendingIds: plannedIds.slice(), planned: planned, sent: prevSent, startedAt: (tokenCheckpoint && tokenCheckpoint.startedAt) || Date.now() });
+    setEvent('info', 'Đang gửi bằng token ' + plannedIds.length + ' khách...');
+    renderView();
+    try {
+      var stoppedByError = false;
+      for (var k = 0; k < plannedIds.length; k++) {
+        if (tokenBatchRun.cancelled) break;
+        var cust = findCustomer(plannedIds[k]);
+        if (!cust || cust.status !== STATUS.PENDING || !Core.cleanPsid(cust.psid)) { removeTokenCheckpointId(plannedIds[k]); continue; }
+        var idx = state.customers.indexOf(cust);
+        var name = customerDisplayName(cust, idx);
+        var text = Core.renderTemplate(state.template || '', { fullName: name });
+        var image = state.attachments.length === 1 ? { dataUrl: state.attachments[0].dataUrl, name: state.attachments[0].name, type: state.attachments[0].type } : null;
+        var res = await sendTokenMessage({ token: tokenCreds.token, pageId: tokenCreds.pageId, psid: Core.cleanPsid(cust.psid), text: text, image: image });
+        if (res && res.ok && res.messageId) {
+          cust.status = STATUS.SENT;
+          cust.sentAt = Date.now();
+          if (tokenCheckpoint) {
+            var nextCp = { pendingIds: tokenCheckpoint.pendingIds.filter(function (id) { return id !== plannedIds[k]; }), planned: tokenCheckpoint.planned, sent: tokenCheckpoint.sent + 1, startedAt: tokenCheckpoint.startedAt };
+            saveTokenCheckpoint(nextCp);
+          }
+          tokenBatchRun.sent += 1;
+          persistNow();
+          saveState();
+          setEvent('sent', 'Đã gửi bằng token cho ' + name + ' lúc ' + Core.formatClock(Date.now()) + '.');
+          renderView();
+          if (tokenBatchRun.cancelled) break;
+          if (k < plannedIds.length - 1) {
+            var waitMs = batchDelayMs();
+            while (waitMs > 0 && !tokenBatchRun.cancelled) {
+              var step = Math.min(250, waitMs);
+              await sleep(step);
+              waitMs -= step;
+              if (tokenBatchRun.cancelled) break;
+              tokenBatchRun.pauseText = 'nghỉ ' + Math.ceil(waitMs / 1000) + ' giây';
+              var stEl = shadow && shadow.getElementById('mt-token-batch-status');
+              if (stEl) stEl.textContent = tokenBatchStatusText();
+            }
+            tokenBatchRun.pauseText = '';
+          }
+        } else {
+          var info = Core.tokenErrorInfo((res && res.error) || {});
+          stoppedByError = true;
+          if (!info.stop) {
+            cust.status = STATUS.ERROR;
+            cust.updatedAt = Date.now();
+            removeTokenCheckpointId(cust.id);
+            persistNow();
+            saveState();
+            setEvent('warn', 'Đã dừng tự động gửi (token): ' + info.text + ' Khách "' + name + '" được đánh dấu Lỗi, không tự gửi lại.');
+          } else {
+            setEvent('warn', 'Đã dừng tự động gửi (token): ' + info.text);
+          }
+          renderView();
+          break;
+        }
+      }
+      if (!stoppedByError && tokenBatchRun.cancelled) {
+        var remain = tokenCheckpoint ? tokenCheckpoint.pendingIds.length : 0;
+        setEvent('info', 'Đã dừng tự động gửi (token): đã gửi ' + tokenBatchRun.sent + '/' + tokenBatchRun.planned + ' khách, còn ' + remain + ' khách — bấm “Tiếp tục gửi token” để làm tiếp.');
+      } else if (!stoppedByError && !tokenBatchRun.cancelled) {
+        if (!tokenCheckpoint) {
+          setEvent('sent', 'Đã gửi tự động xong ' + tokenBatchRun.sent + '/' + tokenBatchRun.planned + ' khách bằng token.');
+        } else {
+          setEvent('info', 'Đã gửi bằng token ' + tokenBatchRun.sent + '/' + tokenBatchRun.planned + ' khách, còn ' + tokenCheckpoint.pendingIds.length + ' khách — bấm “Tiếp tục gửi token” để làm tiếp.');
+        }
+      }
+    } catch (e) {
+      setEvent('warn', 'Đã dừng tự động gửi (token): ' + String((e && e.message) || e));
+    } finally {
+      ui.busy = false;
+      tokenBatchRun = null;
+      renderView();
+    }
   }
 
   function pickImageFiles() {
@@ -1276,6 +1840,7 @@
     if (!c.avatar && item.avatar) { c.avatar = item.avatar; changed = true; }
     if (!c.url && item.url) { c.url = item.url; changed = true; }
     if (!c.note && item.note) { c.note = item.note; changed = true; }
+    if (!c.psid && item.psid) { var pid = Core.cleanPsid(item.psid); if (pid) { c.psid = pid; changed = true; } }
     if (item.locator) {
       if (!c.locator) {
         c.locator = item.locator;
@@ -1339,6 +1904,7 @@
         note: item.note || '',
         avatar: sanitizeAvatarUrl(item.avatar),
         locator: item.locator || null,
+        psid: Core.cleanPsid(item.psid) || null,
         status: STATUS_META[item.status] ? item.status : STATUS.PENDING,
         sentAt: item.sentAt || null,
         updatedAt: item.updatedAt || Date.now()
@@ -3014,9 +3580,9 @@
     ui.busy = !!b;
     if (!viewEl) return;
     var lock = ui.busy || batchActive();
-    var btns = viewEl.querySelectorAll('[data-action="fill"],[data-action="fill-send"],[data-action="batch-start"],[data-action="skip"],[data-action="next"],[data-action="pick-image"],[data-action="clear-images"],[data-action="remove-image"]');
+    var btns = viewEl.querySelectorAll('[data-action="fill"],[data-action="fill-send"],[data-action="batch-start"],[data-action="skip"],[data-action="next"],[data-action="pick-image"],[data-action="clear-images"],[data-action="remove-image"],[data-action="token-save"],[data-action="token-check"],[data-action="token-pages"],[data-action="token-clear"],[data-action="token-batch-start"],[data-action="token-batch-new"]');
     for (var i = 0; i < btns.length; i++) btns[i].disabled = lock;
-    var ids = ['mt-template', 'mt-live-name', 'mt-batch-delay', 'mt-batch-max', 'mt-auto-next'];
+    var ids = ['mt-template', 'mt-live-name', 'mt-batch-delay', 'mt-batch-max', 'mt-auto-next', 'mt-token-input', 'mt-page-id-input', 'mt-page-select'];
     for (var j = 0; j < ids.length; j++) {
       var el = viewEl.querySelector('#' + ids[j]);
       if (el) el.disabled = lock;
@@ -4315,6 +4881,32 @@
 
   async function init() {
     await loadState();
+    await loadTokenCreds(false);
+    if (chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener(function (changes, area) {
+        if (area !== 'local' || tokenBatchActive()) return;
+        if (!changes[TOKEN_KEY] && !changes[TOKEN_BATCH_KEY]) return;
+        var nextCreds = tokenCreds;
+        if (changes[TOKEN_KEY]) {
+          var nv = changes[TOKEN_KEY].newValue || {};
+          var nt = String(nv.token || '').trim();
+          nextCreds = {
+            token: nt,
+            pageId: String(nv.pageId || '').replace(/[^0-9]/g, ''),
+            pageName: String(nv.pageName || ''),
+            baseToken: String(nv.baseToken || nt || '').trim()
+          };
+          tokenUi.pages = [];
+          tokenUi.pagesBase = '';
+        }
+        var nextCp = tokenCredsCheckpointNext(changes);
+        var credsChanged = nextCreds.token !== tokenCreds.token || nextCreds.pageId !== tokenCreds.pageId;
+        var cpChanged = JSON.stringify(nextCp) !== JSON.stringify(tokenCheckpoint);
+        tokenCreds = nextCreds;
+        tokenCheckpoint = nextCp;
+        if ((credsChanged || cpChanged) && viewEl && ui.tab === 'compose') renderView();
+      });
+    }
 
     var cssText = '';
     try {

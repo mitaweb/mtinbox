@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -17,18 +18,18 @@ namespace MtInbox
 {
     public static class Util
     {
-        private static readonly JavaScriptSerializer Ser = new JavaScriptSerializer();
-        private static readonly object SerLock = new object();
-
-        public static string Serialize(object o)
+        // The .NET default caps JSON at ~2 MB, which breaks backups with images
+        // and long customer lists. One instance per call also needs no lock.
+        private static JavaScriptSerializer NewSerializer()
         {
-            lock (SerLock) { return Ser.Serialize(o); }
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = int.MaxValue;
+            return ser;
         }
 
-        public static object Deserialize(string s)
-        {
-            lock (SerLock) { return Ser.DeserializeObject(s); }
-        }
+        public static string Serialize(object o) { return NewSerializer().Serialize(o); }
+
+        public static object Deserialize(string s) { return NewSerializer().DeserializeObject(s); }
 
         public static string JsLit(string s)
         {
@@ -131,6 +132,9 @@ namespace MtInbox
 
         public bool IsClosed { get { return _closed; } }
 
+        /// <summary>When set and true, pending commands give up at once with StopException.</summary>
+        public Func<bool> Cancelled;
+
         public void Connect()
         {
             _ws = new ClientWebSocket();
@@ -169,7 +173,7 @@ namespace MtInbox
                             }
                             ms.Write(buffer, 0, res.Count);
                         } while (!res.EndOfMessage);
-                        string text = Encoding.UTF8.GetString(ms.ToArray());
+                        string text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
                         HandleMessage(text);
                     }
                 }
@@ -189,8 +193,17 @@ namespace MtInbox
             return ex != null ? ex.Message : "lỗi không rõ";
         }
 
+        // Facebook emits a constant stream of console/frame events; only the JS
+        // dialog event is used, so drop the others before the costly JSON parse.
+        private bool IsUnusedEvent(string text)
+        {
+            if (!text.StartsWith("{\"method\":", StringComparison.Ordinal)) return false;
+            return _onEvent == null || !text.StartsWith("{\"method\":\"Page.javascriptDialogOpening\"", StringComparison.Ordinal);
+        }
+
         private void HandleMessage(string text)
         {
+            if (IsUnusedEvent(text)) return;
             Dictionary<string, object> msg;
             try { msg = Util.Deserialize(text) as Dictionary<string, object>; } catch { return; }
             if (msg == null) return;
@@ -269,7 +282,18 @@ namespace MtInbox
                 if (ex is AggregateException && ex.InnerException != null) throw new Exception(_label + ": " + ex.InnerException.Message);
                 throw;
             }
-            if (!p.Ev.Wait(20000))
+            DateTime deadline = DateTime.UtcNow.AddSeconds(20);
+            bool answered = false;
+            while (!answered && DateTime.UtcNow < deadline)
+            {
+                answered = p.Ev.Wait(100);
+                if (!answered && Cancelled != null && Cancelled())
+                {
+                    lock (_pendingLock) { _pending.Remove(id); }
+                    throw new StopException();
+                }
+            }
+            if (!answered)
             {
                 lock (_pendingLock) { _pending.Remove(id); }
                 throw new Exception(_label + ": hết giờ chờ phản hồi " + method);
@@ -375,6 +399,225 @@ namespace MtInbox
                 }
             }
             return list;
+        }
+    }
+
+    public class GraphCustomer
+    {
+        public string Psid = "", Name = "", UpdatedTime = "";
+    }
+
+    public class GraphPage
+    {
+        public string Id = "", Name = "", Token = "";
+
+        public override string ToString()
+        {
+            return (Name == "" ? "(không tên)" : Name) + " — " + Id;
+        }
+    }
+
+    /// <summary>Minimal Facebook Graph API client for listing sendable Pages.</summary>
+    public static class GraphApi
+    {
+        private class Resp
+        {
+            public bool Ok;
+            public int Code;
+            public string Message = "";
+            public Dictionary<string, object> Data;
+        }
+
+        private static Resp Get(string url, string token)
+        {
+            Resp r = new Resp();
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Accept = "application/json";
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 30000;
+                req.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    r.Data = Util.Deserialize(sr.ReadToEnd()) as Dictionary<string, object>;
+                    r.Ok = r.Data != null && !r.Data.ContainsKey("error");
+                    if (!r.Ok && r.Data != null)
+                    {
+                        Dictionary<string, object> err = Util.AsDict(r.Data.ContainsKey("error") ? r.Data["error"] : null);
+                        r.Code = Util.Int(err, "code");
+                        r.Message = Util.Str(err, "message");
+                    }
+                    if (!r.Ok && r.Code == 0) r.Code = (int)resp.StatusCode;
+                    return r;
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse er = ex.Response as HttpWebResponse;
+                r.Code = er != null ? (int)er.StatusCode : 0;
+                r.Message = ex.Message ?? "";
+                if (er != null)
+                {
+                    try
+                    {
+                        using (StreamReader sr = new StreamReader(er.GetResponseStream(), Encoding.UTF8))
+                        {
+                            Dictionary<string, object> body = Util.Deserialize(sr.ReadToEnd()) as Dictionary<string, object>;
+                            Dictionary<string, object> err = body != null ? Util.AsDict(body.ContainsKey("error") ? body["error"] : null) : null;
+                            if (err != null)
+                            {
+                                int code = Util.Int(err, "code");
+                                string msg = Util.Str(err, "message");
+                                if (code != 0) r.Code = code;
+                                if (msg != "") r.Message = msg;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                return r;
+            }
+            catch (Exception ex)
+            {
+                r.Code = 0;
+                r.Message = ex.Message ?? "";
+                return r;
+            }
+        }
+
+        private static string ErrorText(Resp r)
+        {
+            if (r.Code == 190 || r.Code == 102) return "Token không hợp lệ hoặc đã hết hạn. Hãy dán token mới rồi thử lại.";
+            if (r.Code == 0) return "Không kết nối được tới Facebook (lỗi mạng). Kiểm tra mạng rồi thử lại.";
+            return "Facebook báo lỗi (mã " + r.Code + "): " + (string.IsNullOrEmpty(r.Message) ? "lỗi không rõ" : r.Message);
+        }
+
+        public static List<GraphPage> ListPages(string token, string graphBase)
+        {
+            token = (token ?? "").Trim();
+            if (token == "") throw new Exception("Anh dán token Facebook trước nhé.");
+            string baseUrl = string.IsNullOrEmpty(graphBase) ? "https://graph.facebook.com/v21.0" : graphBase.Trim().TrimEnd('/');
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            List<GraphPage> pages = new List<GraphPage>();
+            Resp acct = Get(baseUrl + "/me/accounts?fields=id,name,access_token&limit=100", token);
+            if (acct.Ok)
+            {
+                object[] arr = acct.Data != null && acct.Data.ContainsKey("data") ? acct.Data["data"] as object[] : null;
+                if (arr != null)
+                {
+                    foreach (object item in arr)
+                    {
+                        Dictionary<string, object> d = Util.AsDict(item);
+                        if (d == null) continue;
+                        string id = Regex.Replace(Util.Str(d, "id") ?? "", "[^0-9]", "");
+                        if (id == "") continue;
+                        GraphPage p = new GraphPage();
+                        p.Id = id;
+                        p.Name = Util.Str(d, "name") ?? "";
+                        p.Token = Util.Str(d, "access_token") ?? "";
+                        pages.Add(p);
+                    }
+                }
+                if (pages.Count > 0) return pages;
+            }
+            else if (acct.Code == 190 || acct.Code == 102)
+            {
+                throw new Exception(ErrorText(acct));
+            }
+            // A Page token cannot call /me/accounts: use the token's own Page.
+            Resp me = Get(baseUrl + "/me?fields=id,name", token);
+            if (!me.Ok) throw new Exception(ErrorText(me));
+            string meId = Regex.Replace(Util.Str(me.Data, "id") ?? "", "[^0-9]", "");
+            if (meId != "")
+            {
+                GraphPage p = new GraphPage();
+                p.Id = meId;
+                p.Name = Util.Str(me.Data, "name") ?? "";
+                pages.Add(p);
+            }
+            return pages;
+        }
+
+        /// <summary>
+        /// Danh sách khách đã nhắn tin với Page, lấy thẳng từ Graph API (chính xác, có PSID).
+        /// Lật hết trang bằng con trỏ cursor. Cần token của Page (quyền pages_messaging,
+        /// pages_read_engagement, pages_manage_metadata).
+        /// </summary>
+        public static List<GraphCustomer> ListConversations(string token, string pageId, string graphBase)
+        {
+            token = (token ?? "").Trim();
+            if (token == "") throw new Exception("Anh lấy/dán token của Page trước nhé.");
+            string baseUrl = string.IsNullOrEmpty(graphBase) ? "https://graph.facebook.com/v21.0" : graphBase.Trim().TrimEnd('/');
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            string pid = Regex.Replace(pageId ?? "", "[^0-9]", "");
+            if (pid == "")
+            {
+                Resp me = Get(baseUrl + "/me?fields=id", token);
+                if (!me.Ok) throw new Exception(ErrorText(me));
+                pid = Regex.Replace(Util.Str(me.Data, "id") ?? "", "[^0-9]", "");
+                if (pid == "") throw new Exception("Không xác định được Page ID từ token. Hãy chọn Page trước rồi thử lại.");
+            }
+            List<GraphCustomer> list = new List<GraphCustomer>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>();
+            string fields = "participants,updated_time";
+            string url = baseUrl + "/" + pid + "/conversations?platform=MESSENGER&fields=" + fields + "&limit=100";
+            for (int page = 0; page < 500 && url != ""; page++)
+            {
+                Resp r = Get(url, token);
+                if (!r.Ok) throw new Exception(ErrorText(r));
+                object[] data = r.Data != null && r.Data.ContainsKey("data") ? r.Data["data"] as object[] : null;
+                int before = list.Count;
+                if (data != null)
+                {
+                    foreach (object item in data)
+                    {
+                        Dictionary<string, object> conv = Util.AsDict(item);
+                        if (conv == null) continue;
+                        Dictionary<string, object> parts = Util.AsDict(conv.ContainsKey("participants") ? conv["participants"] : null);
+                        object[] pArr = parts != null && parts.ContainsKey("data") ? parts["data"] as object[] : null;
+                        if (pArr == null) continue;
+                        string upd = Util.Str(conv, "updated_time");
+                        foreach (object po in pArr)
+                        {
+                            Dictionary<string, object> part = Util.AsDict(po);
+                            if (part == null) continue;
+                            string uid = Regex.Replace(Util.Str(part, "id") ?? "", "[^0-9]", "");
+                            if (uid == "" || uid == pid || seen.ContainsKey(uid)) continue; // bỏ chính Page
+                            seen[uid] = true;
+                            GraphCustomer gc = new GraphCustomer();
+                            gc.Psid = uid;
+                            gc.Name = Util.Str(part, "name") ?? "";
+                            gc.UpdatedTime = upd;
+                            list.Add(gc);
+                        }
+                    }
+                }
+                // Lật trang bằng cursor; dừng khi hết trang hoặc trang rỗng.
+                url = "";
+                if (data != null && data.Length > 0)
+                {
+                    Dictionary<string, object> paging = Util.AsDict(r.Data.ContainsKey("paging") ? r.Data["paging"] : null);
+                    Dictionary<string, object> cursors = paging != null ? Util.AsDict(paging.ContainsKey("cursors") ? paging["cursors"] : null) : null;
+                    string after = cursors != null ? Util.Str(cursors, "after") : "";
+                    if (after != "")
+                        url = baseUrl + "/" + pid + "/conversations?platform=MESSENGER&fields=" + fields + "&limit=100&after=" + Uri.EscapeDataString(after);
+                }
+            }
+            return list;
+        }
+
+        /// <summary>True if the token is live (a cheap /me call). Used to pick a working token among browser candidates.</summary>
+        public static bool ValidToken(string token, string graphBase)
+        {
+            token = (token ?? "").Trim();
+            if (token.Length < 10) return false;
+            string baseUrl = string.IsNullOrEmpty(graphBase) ? "https://graph.facebook.com/v21.0" : graphBase.Trim().TrimEnd('/');
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            Resp r = Get(baseUrl + "/me?fields=id", token);
+            return r.Ok;
         }
     }
 

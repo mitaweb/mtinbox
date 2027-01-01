@@ -197,4 +197,68 @@ test('backup: parse rejects empty, non-JSON and foreign files; accepts bare arra
   assert.equal(partial.data.skipped, 1);
 });
 
+test('cleanPsid: keeps 5-20 digit psids, trims, rejects others', () => {
+  assert.equal(core.cleanPsid('100001'), '100001');
+  assert.equal(core.cleanPsid(' 123456789 '), '123456789');
+  assert.equal(core.cleanPsid('abc'), '');
+  assert.equal(core.cleanPsid(''), '');
+  assert.equal(core.cleanPsid('12'), '');
+  assert.equal(core.cleanPsid('123456789012345678901'), '');
+});
+
+test('tokenMask: masks middle of token', () => {
+  assert.equal(core.tokenMask('EAAB1234567890XYZ'), 'EAAB••••0XYZ');
+  assert.equal(core.tokenMask('abc'), '••••');
+  assert.equal(core.tokenMask(''), '');
+});
+
+test('buildTokenMessagePayload: text only, attachment only, both, invalid', () => {
+  const p1 = core.buildTokenMessagePayload({ psid: '100001', text: 'A\nB\nC', attachmentId: '' });
+  assert.equal(p1.recipient, '{"id":"100001"}');
+  assert.equal(p1.messaging_type, 'UPDATE');
+  assert.equal(JSON.parse(p1.message).text, 'A\nB\nC');
+  assert.equal('attachment' in JSON.parse(p1.message), false);
+
+  const p2 = core.buildTokenMessagePayload({ psid: '100001', text: '', attachmentId: 'att_1' });
+  const m2 = JSON.parse(p2.message);
+  assert.equal(m2.attachment.payload.attachment_id, 'att_1');
+  assert.equal('text' in m2, false);
+
+  const p3 = core.buildTokenMessagePayload({ psid: '100001', text: 'Xin chào', attachmentId: 'att_1' });
+  const m3 = JSON.parse(p3.message);
+  assert.equal(m3.text, 'Xin chào');
+  assert.equal(m3.attachment.payload.attachment_id, 'att_1');
+
+  assert.equal(core.buildTokenMessagePayload({ psid: 'bad', text: 'x' }), null);
+  assert.equal(core.buildTokenMessagePayload({ psid: '100001', text: '' }), null);
+});
+
+test('tokenErrorInfo: stop for 190/102/613/0, continue for 551', () => {
+  assert.equal(core.tokenErrorInfo({ code: 190 }).stop, true);
+  assert.equal(core.tokenErrorInfo({ code: 102 }).stop, true);
+  assert.equal(core.tokenErrorInfo({ code: 613 }).stop, true);
+  assert.equal(core.tokenErrorInfo({ code: 0 }).stop, true);
+  const e = core.tokenErrorInfo({ code: 551, message: 'edge case' });
+  assert.equal(e.stop, false);
+  assert.ok(e.text.indexOf('551') !== -1);
+  assert.ok(e.text.indexOf('edge case') !== -1);
+});
+
+test('cleanCustomer: keeps valid psid, drops invalid', () => {
+  const c1 = core.cleanCustomer({ id: 'c1', name: 'A', psid: '100001' });
+  assert.equal(c1.psid, '100001');
+  const c2 = core.cleanCustomer({ id: 'c2', name: 'A', psid: 'bad' });
+  assert.equal(c2.psid, '');
+});
+
+test('buildBackup: keeps psid, does not leak token', () => {
+  const backup = core.buildBackup({
+    template: 'x',
+    attachments: [],
+    customers: [{ id: 'c1', name: 'A', psid: '100001', token: 'EAABSECRET' }]
+  });
+  assert.equal(backup.customers[0].psid, '100001');
+  assert.ok(JSON.stringify(backup).indexOf('EAABSECRET') === -1);
+});
+
 console.log('\n' + passed + ' tests passed');

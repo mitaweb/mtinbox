@@ -57,13 +57,13 @@ function ok(name, extra) {
     const prepExt = path.join(prepBase, 'extension');
     const mf = JSON.parse(fs.readFileSync(path.join(prepExt, 'manifest.json'), 'utf8'));
     assert.equal(mf.name, 'mtinbox');
-    assert.equal(mf.version, '0.6.2');
-    assert.equal(fs.readFileSync(path.join(prepExt, '.bundle-version'), 'utf8').trim(), '0.6.2');
+    assert.equal(mf.version, '0.7.0');
+    assert.equal(fs.readFileSync(path.join(prepExt, '.bundle-version'), 'utf8').trim(), '0.7.0');
     for (const rel of ['src/content.js', 'src/background.js', 'src/core.js', 'src/panel.css', 'runner-wake.html', 'runner-wake.js', 'icons/icon128.png']) {
       assert.ok(fs.existsSync(path.join(prepExt, rel)), 'missing embedded file ' + rel);
     }
     assert.equal(fs.readFileSync(path.join(prepExt, 'src/content.js'), 'utf8'), fs.readFileSync(path.join(EXT, 'src/content.js'), 'utf8'), 'embedded content.js matches source');
-    ok('.exe nhúng sẵn extension mtinbox v0.6.2; --prepare-only giải nén đủ file, không cần thư mục mtinbox bên ngoài');
+    ok('.exe nhúng sẵn extension mtinbox v0.7.0; --prepare-only giải nén đủ file, không cần thư mục mtinbox bên ngoài');
   } finally {
     try { fs.rmSync(prepBase, { recursive: true, force: true }); } catch (e) {}
   }
@@ -104,12 +104,20 @@ const urlA = `${base}/inbox?name=${encodeURIComponent('Nguyễn Văn A')}&thread
 const urlB = `${base}/inbox?name=${encodeURIComponent('Trần Thị B')}&thread=2`;
 const TEMPLATE = 'Chào {full_name}!\nDòng 2: ưu đãi tháng này.\n\nDòng 4: cảm ơn anh/chị!';
 const backupFile = path.join(workDir, 'backup.json');
+// --large: thêm 4.000 khách đã gửi kèm ảnh đại diện (backup > 2 MB, vượt giới hạn
+// JSON mặc định của .NET) để chắc chắn .exe vẫn nhập và chạy bình thường.
+const LARGE = process.argv.includes('--large');
+const AVATAR = 'data:image/png;base64,' + 'A'.repeat(1200);
+const extraCustomers = Array.from({ length: LARGE ? 4000 : 0 }, (_, i) => ({
+  id: 'x' + i, name: 'Khách cũ ' + i, url: `${base}/inbox?thread=${1000 + i}`, note: '', avatar: AVATAR, status: 'sent', sentAt: 1700000000000, updatedAt: 1700000000000
+}));
 fs.writeFileSync(backupFile, JSON.stringify({
   app: 'mtinbox', format: 'mtinbox-backup', version: 1, exportedAt: new Date().toISOString(),
   template: TEMPLATE, autoNext: true, attachments: [],
   customers: [
     { id: 'cA', name: 'Nguyễn Văn A', url: urlA, note: '', avatar: '', status: 'pending', sentAt: null, updatedAt: Date.now() },
-    { id: 'cB', name: 'Trần Thị B', url: urlB, note: '', avatar: '', status: 'pending', sentAt: null, updatedAt: Date.now() }
+    { id: 'cB', name: 'Trần Thị B', url: urlB, note: '', avatar: '', status: 'pending', sentAt: null, updatedAt: Date.now() },
+    ...extraCustomers
   ]
 }, null, 2));
 
@@ -250,13 +258,14 @@ try {
   ]);
   assert.equal(sent.clicks, 1, 'one page Send click on the last thread');
   assert.equal(sent.enter, 0, 'never presses plain Enter to send');
-  assert.equal(sent.version, 'v0.6.2', 'panel shows extension version ' + sent.version);
+  assert.equal(sent.version, 'v0.7.0', 'panel shows extension version ' + sent.version);
   assert.ok(sent.shiftBreaks >= 3, 'Shift+Enter line breaks on last thread, got ' + sent.shiftBreaks);
-  ok('Gửi đúng thứ tự A → B, giữ đủ 4 dòng + dòng trống, mỗi khách bấm Gửi đúng 1 lần, không bấm Enter; panel hiện v0.6.2');
+  ok('Gửi đúng thứ tự A → B, giữ đủ 4 dòng + dòng trống, mỗi khách bấm Gửi đúng 1 lần, không bấm Enter; panel hiện v0.7.0');
 
   workerCdp = await openWorker();
   const extState = await workerCdp.ev(`chrome.storage.local.get('mtinbox_state_v1').then(r => { const s = r.mtinbox_state_v1 || {}; return { statuses: (s.customers || []).map(c => c.status), checkpoint: s.batchCheckpoint || null }; })`);
-  assert.deepEqual(extState.statuses, ['sent', 'sent']);
+  assert.equal(extState.statuses.length, 2 + extraCustomers.length);
+  assert.deepEqual(extState.statuses.slice(0, 2), ['sent', 'sent']);
   assert.equal(extState.checkpoint, null, 'checkpoint cleared after completed plan');
   ok('Extension đánh dấu cả 2 khách “Đã gửi” và xóa checkpoint sau khi xong');
 
@@ -268,7 +277,7 @@ try {
   assert.match(log2, /Tiến độ: đã gửi 1\/2 trong lượt/);
   assert.match(log2, /Kết thúc lượt \(done\)/);
   assert.match(log2, /Đã gửi xong toàn bộ khách chờ gửi/);
-  assert.match(log2, /Extension đang chạy: v0\.6\.2/);
+  assert.match(log2, /Extension đang chạy: v0\.7\.0/);
   assert.doesNotMatch(log2, /LỖI:/);
   assert.ok(fs.existsSync(lockFile), 'lock file exists while running');
   ok('Log ghi tiến độ từng khách + trạng thái ngày (sentToday=2, totalSent=2, done), có lock khi đang chạy');

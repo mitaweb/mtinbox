@@ -996,12 +996,12 @@ try {
   const multiSingle = await ev(`(() => { const s = ${STORAGE}; const sr = ${SR}; return { log: window.__mtinboxSentLog.map(x => x.text), shiftBreaks: window.__mtinboxShiftEnterLineBreaks || 0, enter: window.__mtinboxEnterKeys, clicks: window.__mtinboxSendClicks, statuses: s.customers.map(c => c.status), composer: document.getElementById('composer').innerText.trim(), startLabel: (sr.querySelector('[data-action="batch-start"]') || {}).textContent || '', ver: (sr.querySelector('.mt-ver') || {}).textContent || '' }; })()`);
   assert.deepEqual(multiSingle.log, ['Xin chào Nguyễn Văn A!\nDòng hai có tiếng Việt: ưu đãi.\nDòng ba.']);
   assert.ok(multiSingle.shiftBreaks >= 2, 'two line breaks via Shift+Enter keydown, got ' + multiSingle.shiftBreaks);
-  assert.equal(multiSingle.ver, 'v0.6.2', 'panel shows the running extension version');
+  assert.equal(multiSingle.ver, 'v0.7.0', 'panel shows the running extension version');
   assert.equal(multiSingle.enter, 0);
   assert.equal(multiSingle.clicks, 1);
   assert.equal(multiSingle.statuses[0], 'sent');
   assert.equal(multiSingle.composer, '');
-  ok('“Điền & gửi” với mẫu nhiều dòng: tin gửi đi giữ đúng 3 dòng như ô soạn, xuống dòng bằng Shift+Enter (không bấm Enter gửi), chỉ 1 lần bấm Gửi; panel hiện đúng phiên bản v0.6.2');
+  ok('“Điền & gửi” với mẫu nhiều dòng: tin gửi đi giữ đúng 3 dòng như ô soạn, xuống dòng bằng Shift+Enter (không bấm Enter gửi), chỉ 1 lần bấm Gửi; panel hiện đúng phiên bản v0.7.0');
 
   console.log('\n' + passed + ' browser checks passed');
 } finally {

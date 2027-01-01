@@ -295,6 +295,47 @@
     };
   }
 
+  function cleanPsid(v) {
+    var s = String(v == null ? '' : v).trim();
+    return /^\d{5,20}$/.test(s) ? s : '';
+  }
+
+  function tokenMask(token) {
+    var s = String(token == null ? '' : token).trim();
+    if (!s) return '';
+    if (s.length <= 10) return '••••';
+    return s.slice(0, 4) + '••••' + s.slice(-4);
+  }
+
+  function buildTokenMessagePayload(opts) {
+    opts = opts || {};
+    var psid = cleanPsid(opts.psid);
+    if (!psid) return null;
+    var text = opts.text == null ? '' : String(opts.text);
+    var attachmentId = String(opts.attachmentId == null ? '' : opts.attachmentId).trim();
+    var msg = {};
+    if (text) msg.text = text;
+    if (attachmentId) msg.attachment = { type: 'image', payload: { attachment_id: attachmentId } };
+    if (!msg.text && !msg.attachment) return null;
+    return {
+      recipient: JSON.stringify({ id: psid }),
+      messaging_type: 'UPDATE',
+      message: JSON.stringify(msg)
+    };
+  }
+
+  function tokenErrorInfo(err) {
+    err = err || {};
+    var code = Number(err.code) || 0;
+    var message = String(err.message == null ? '' : err.message);
+    if (code === 190 || code === 102) return { stop: true, text: 'Token không hợp lệ hoặc đã hết hạn. Hãy dán token mới rồi thử lại.' };
+    if (code === 4 || code === 17 || code === 32 || code === 613 || code === 80001 || code === 80004) {
+      return { stop: true, text: 'Facebook giới hạn tần suất gửi (mã ' + code + '). Dừng để tránh bị khoá, thử lại sau.' };
+    }
+    if (code === 0) return { stop: true, text: 'Không kết nối được tới Facebook (lỗi mạng). Kiểm tra mạng rồi thử lại.' };
+    return { stop: false, text: 'Không gửi được cho khách này (mã ' + code + '): ' + (message || 'lỗi không rõ') };
+  }
+
   function cleanCustomer(c) {
     if (!c || typeof c !== 'object') return null;
     var id = String(c.id || '').trim().slice(0, 80);
@@ -306,6 +347,7 @@
     if (avatar.length > 120000) avatar = '';
     return {
       id: id,
+      psid: cleanPsid(c.psid),
       name: normalizeSpace(c.name || '').slice(0, 120),
       url: cleanUrl(c.url),
       note: normalizeSpace(c.note || '').slice(0, 300),
@@ -402,6 +444,10 @@
     cleanLocator: cleanLocator,
     cleanAttachment: cleanAttachment,
     cleanCustomer: cleanCustomer,
+    cleanPsid: cleanPsid,
+    tokenMask: tokenMask,
+    buildTokenMessagePayload: buildTokenMessagePayload,
+    tokenErrorInfo: tokenErrorInfo,
     buildBackup: buildBackup,
     backupFilename: backupFilename,
     parseBackup: parseBackup
